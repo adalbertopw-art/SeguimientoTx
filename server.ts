@@ -9,7 +9,7 @@ import admin from "firebase-admin";
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = 5000;
 
 // Load Firebase Config
 // Initialize Firebase Admin with robustness
