@@ -1,0 +1,105 @@
+{
+  "name": "Transplant Patient Import & Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 8 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Cron (Daily at 8 AM)",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "getMany",
+        "sheetId": "1aBcD...",
+        "range": "A2:J100",
+        "options": {}
+      },
+      "name": "Google Sheets (Read Daily Appointments)",
+      "type": "n8n-nodes-base.googleSheets",
+      "typeVersion": 3,
+      "position": [450, 300]
+    },
+    {
+      "parameters": {
+        "operation": "sendTemplate",
+        "phoneNumberId": "123456789",
+        "recipientPhoneNumber": "={{$json.phone}}",
+        "template": "appointment_reminder",
+        "language": "es"
+      },
+      "name": "WhatsApp (Send Reminder)",
+      "type": "n8n-nodes-base.whatsapp",
+      "typeVersion": 1,
+      "position": [650, 300]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.transplant-platform.internal/api/appointments/bulk",
+        "authentication": "headerAuth",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "Bearer YOUR_TOKEN"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "appointments",
+              "value": "={{$json}}"
+            }
+          ]
+        }
+      },
+      "name": "Sync to Postgres (Bulk Upload via API)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [650, 500]
+    }
+  ],
+  "connections": {
+    "Cron (Daily at 8 AM)": {
+      "main": [
+        [
+          {
+            "node": "Google Sheets (Read Daily Appointments)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Google Sheets (Read Daily Appointments)": {
+      "main": [
+        [
+          {
+            "node": "WhatsApp (Send Reminder)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Sync to Postgres (Bulk Upload via API)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": true
+}

@@ -1,0 +1,8 @@
+{
+  "name": "Remix: Longitudinal Transplant Clinical Platform",
+  "description": "An enterprise-grade, longitudinal renal transplant management platform aligned with KDIGO and FHIR standards.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
