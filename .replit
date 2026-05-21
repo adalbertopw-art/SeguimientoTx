@@ -40,5 +40,5 @@ externalPort = 3000
 
 [deployment]
 deploymentTarget = "autoscale"
-run = ["node", "dist/server.cjs"]
+run = ["npm", "run", "start"]
 build = ["npm", "run", "build"]
