@@ -1,5 +1,5 @@
 import { useState, useEffect, FormEvent } from "react";
-import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2 } from "lucide-react";
+import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2, MessageSquare, Sliders, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -37,7 +37,7 @@ const localizer = dateFnsLocalizer({
 });
 
 export function Appointments() {
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
   const { patients } = usePatients();
   const [appointments, setAppointments] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
@@ -53,12 +53,109 @@ export function Appointments() {
   const [isCalendarConnected, setIsCalendarConnected] = useState(false);
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [doctors, setDoctors] = useState<string[]>(["Dr. Peña", "Dra. Parra", "Dr. Gelvez"]);
+  const [quickProvider, setQuickProvider] = useState<string>("");
+  const [quickType, setQuickType] = useState<string>("FOLLOWUP");
+
+  // Chat client states
+  const [chatMessages, setChatMessages] = useState<any[]>([
+    { role: 'model', text: '¡Hola, Enfermera Sandra! Soy el Asistente de Citas de Trasplante. Te puedo ayudar a buscar un paciente, ver los días disponibles de un doctor o registrar una nueva cita de manera directa. ¿Con qué paciente o doctor deseas comenzar?' }
+  ]);
+  const [chatInput, setChatInput] = useState('');
+  const [chatLoading, setChatLoading] = useState(false);
+  const [isListening, setIsListening] = useState(false);
+  const [recognition, setRecognition] = useState<any>(null);
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+
+  // Initialize Speech Recognition
+  useEffect(() => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (SpeechRecognition) {
+      const rec = new SpeechRecognition();
+      rec.continuous = false;
+      rec.lang = "es-CO";
+      rec.interimResults = false;
+
+      rec.onstart = () => {
+        setIsListening(true);
+      };
+
+      rec.onresult = (event: any) => {
+        const transcript = event.results[0][0].transcript;
+        setChatInput(prev => {
+          const prefix = prev ? prev + " " : "";
+          return prefix + transcript;
+        });
+      };
+
+      rec.onerror = (e: any) => {
+        console.error("Speech recognition error:", e);
+        setIsListening(false);
+      };
+
+      rec.onend = () => {
+        setIsListening(false);
+      };
+
+      setRecognition(rec);
+    }
+  }, []);
+
+  const toggleListening = () => {
+    if (!recognition) {
+      setChatMessages(prev => [...prev, { role: 'model', text: 'El reconocimiento de voz no está soportado en este navegador. Te recomendamos usar Google Chrome.' }]);
+      return;
+    }
+    if (isListening) {
+      recognition.stop();
+    } else {
+      try {
+        recognition.start();
+      } catch (e) {
+        console.error(e);
+      }
+    }
+  };
+
+  const speakText = (text: string) => {
+    if (!ttsEnabled) return;
+    if ("speechSynthesis" in window) {
+      window.speechSynthesis.cancel();
+      const cleanText = text.replace(/[*#_`~\-:*()]/g, " ").slice(0, 320);
+      const utterance = new SpeechSynthesisUtterance(cleanText);
+      utterance.lang = "es-CO";
+      window.speechSynthesis.speak(utterance);
+    }
+  };
+
+  // Doctor schedules config states
+  const [docSchedules, setDocSchedules] = useState<Record<string, any>>({});
+  const [activeConfigDoc, setActiveConfigDoc] = useState('Dr. Peña');
+
+  const isNephrologist = (p: string) => {
+    return doctors.some(d => d.trim().toLowerCase() === (p || "").trim().toLowerCase());
+  };
 
   useEffect(() => {
     fetch('/api/settings').then(res => res.json()).then(data => {
-      if (data.nephrologists) setDoctors(data.nephrologists);
+      if (data.nephrologists) {
+        setDoctors(data.nephrologists);
+        if (data.nephrologists.length > 0) {
+          setQuickProvider(data.nephrologists[0]);
+          setActiveConfigDoc(data.nephrologists[0]);
+        }
+      }
+      if (data.doctorSchedules) {
+        setDocSchedules(data.doctorSchedules);
+      }
     }).catch(e => console.error("Error loading settings:", e));
   }, []);
+
+  useEffect(() => {
+    if (quickSchOpen) {
+      setQuickProvider(doctors[0] || "");
+      setQuickType("FOLLOWUP");
+    }
+  }, [quickSchOpen, doctors]);
 
   const fetchAppointments = () => {
     setLoading(true);
@@ -111,8 +208,8 @@ export function Appointments() {
           patientId: formData.get("patient_id"),
           date: formData.get("apt_date"),
           time: formData.get("apt_time"),
-          type: formData.get("apt_type"),
-          provider: formData.get("provider")
+          type: quickType,
+          provider: quickProvider || (doctors[0] || "Dr. Peña")
         })
       });
       const data = await res.json();
@@ -196,6 +293,39 @@ export function Appointments() {
     } catch (err) {
       console.error(err);
       setIsSubmitting(false);
+    }
+  };
+
+  const handleSendChatMessage = async () => {
+    if (!chatInput.trim() || chatLoading) return;
+    const userText = chatInput;
+    setChatInput('');
+    setChatMessages(prev => [...prev, { role: 'user', text: userText }]);
+    setChatLoading(true);
+
+    try {
+      const res = await fetch("/api/appointments/chat", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          message: userText,
+          history: chatMessages
+        })
+      });
+      const data = await res.json();
+      if (res.ok) {
+        const reply = data.text || 'Sin respuesta del asistente.';
+        setChatMessages(prev => [...prev, { role: 'model', text: reply }]);
+        speakText(reply);
+        fetchAppointments();
+      } else {
+        setChatMessages(prev => [...prev, { role: 'model', text: `Error: ${data.error || 'No se pudo procesar.'}` }]);
+      }
+    } catch (err) {
+      console.error(err);
+      setChatMessages(prev => [...prev, { role: 'model', text: 'Error de red al conectar con el asistente.' }]);
+    } finally {
+      setChatLoading(false);
     }
   };
 
@@ -320,7 +450,7 @@ export function Appointments() {
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="apt_type">{t('appointments.apt_type_label')}</Label>
-                    <Select name="apt_type" defaultValue="FOLLOWUP">
+                    <Select value={quickType} onValueChange={setQuickType}>
                       <SelectTrigger>
                         <SelectValue placeholder={t('common.select')} />
                       </SelectTrigger>
@@ -333,7 +463,7 @@ export function Appointments() {
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="provider">{t('appointments.provider')}</Label>
-                    <Select name="provider" defaultValue={doctors[0] || "DR_VARGAS"}>
+                    <Select value={quickProvider} onValueChange={setQuickProvider}>
                       <SelectTrigger>
                         <SelectValue placeholder={t('common.select')} />
                       </SelectTrigger>
@@ -341,7 +471,7 @@ export function Appointments() {
                         {doctors.map(doc => (
                           <SelectItem key={doc} value={doc}>{doc}</SelectItem>
                         ))}
-                        <SelectItem value="NURSING">Enfermería</SelectItem>
+                        <SelectItem value="Nursing Staff">Enfermería</SelectItem>
                       </SelectContent>
                     </Select>
                   </div>
@@ -370,6 +500,14 @@ export function Appointments() {
           <TabsTrigger value="calendar" className="flex items-center gap-2">
             <CalendarIcon className="h-4 w-4" />
             {t('appointments.calendar')}
+          </TabsTrigger>
+          <TabsTrigger value="assistant" className="flex items-center gap-2 text-indigo-700 bg-indigo-50/50">
+            <MessageSquare className="h-4 w-4 text-indigo-500" />
+            Asistente Virtual Tx
+          </TabsTrigger>
+          <TabsTrigger value="settings" className="flex items-center gap-2">
+            <Sliders className="h-4 w-4 text-slate-500" />
+            Franjas de Atención
           </TabsTrigger>
         </TabsList>
 
@@ -452,7 +590,21 @@ export function Appointments() {
                         </div>
                         <div className="text-xs text-muted-foreground">{apt.patientId}</div>
                       </TableCell>
-                      <TableCell className="text-sm">{apt.provider}</TableCell>
+                      <TableCell className="text-sm">
+                        <div className="flex flex-col gap-1 items-start">
+                          <span className="font-semibold text-slate-800">{apt.provider}</span>
+                          {isNephrologist(apt.provider) ? (
+                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-[10px] py-0 px-1.5 font-bold flex items-center gap-0.5 whitespace-nowrap">
+                              <span className="h-1 w-1 rounded-full bg-blue-500 animate-pulse" />
+                              {i18n.language === 'es' ? 'Nefrólogo Tx' : 'Tx Nephrologist'}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px] py-0 px-1.5 font-normal whitespace-nowrap">
+                              {i18n.language === 'es' ? 'Soporte Clínico' : 'Clinical Support'}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2 text-sm">
                           {getModalityIcon(apt.modality)}
@@ -519,7 +671,21 @@ export function Appointments() {
                         </div>
                         <div className="text-xs text-muted-foreground">{apt.patientId}</div>
                       </TableCell>
-                      <TableCell className="text-sm">{apt.provider}</TableCell>
+                      <TableCell className="text-sm">
+                        <div className="flex flex-col gap-1 items-start">
+                          <span className="font-semibold text-slate-800">{apt.provider}</span>
+                          {isNephrologist(apt.provider) ? (
+                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-[10px] py-0 px-1.5 font-bold flex items-center gap-0.5 whitespace-nowrap">
+                              <span className="h-1 w-1 rounded-full bg-blue-500 animate-pulse" />
+                              {i18n.language === 'es' ? 'Nefrólogo Tx' : 'Tx Nephrologist'}
+                            </Badge>
+                          ) : (
+                            <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px] py-0 px-1.5 font-normal whitespace-nowrap">
+                              {i18n.language === 'es' ? 'Soporte Clínico' : 'Clinical Support'}
+                            </Badge>
+                          )}
+                        </div>
+                      </TableCell>
                       <TableCell>
                         <div className="flex items-center gap-2 text-sm">
                           {getModalityIcon(apt.modality)}
@@ -578,6 +744,379 @@ export function Appointments() {
               setEditAptOpen(true);
             }}
           />
+        </TabsContent>
+
+        <TabsContent value="assistant" className="space-y-4">
+          <div className="grid md:grid-cols-3 gap-4">
+            {/* Chat Interface */}
+            <Card className="md:col-span-2 border-slate-200 flex flex-col h-[520px]">
+              <CardHeader className="border-b py-3 bg-indigo-50/30">
+                <div className="flex justify-between items-center bg-transparent">
+                  <div className="flex items-center gap-2">
+                    <div className="w-8 h-8 rounded-full bg-indigo-100 flex items-center justify-center border border-indigo-200">
+                      <MessageSquare className="h-4 w-4 text-indigo-600" />
+                    </div>
+                    <div>
+                      <CardTitle className="text-sm font-semibold text-slate-800">Citas con Agente Conversacional</CardTitle>
+                      <CardDescription className="text-xs">Rol: Sandra Tobón / Postrasplante</CardDescription>
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <Button
+                      variant="ghost"
+                      size="sm"
+                      onClick={() => {
+                        const nextTTS = !ttsEnabled;
+                        setTtsEnabled(nextTTS);
+                        if (nextTTS) {
+                          speakText("Lectura por voz activada.");
+                        } else {
+                          window.speechSynthesis.cancel();
+                        }
+                      }}
+                      title={ttsEnabled ? "Desactivar lectura de respuestas" : "Activar lectura de respuestas"}
+                      className={`h-8 px-2.5 flex items-center gap-1.5 transition-all text-xs border rounded-md ${
+                        ttsEnabled 
+                          ? "text-emerald-700 bg-emerald-50 border-emerald-200 hover:bg-emerald-100/80" 
+                          : "text-slate-500 bg-slate-100/80 border-slate-200 hover:bg-slate-200"
+                      }`}
+                    >
+                      {ttsEnabled ? (
+                        <>
+                          <Volume2 className="h-3.5 w-3.5 text-emerald-600 animate-pulse" />
+                          <span className="font-semibold">Voz ON</span>
+                        </>
+                      ) : (
+                        <>
+                          <VolumeX className="h-3.5 w-3.5 text-slate-500" />
+                          <span className="font-semibold">Voz OFF</span>
+                        </>
+                      )}
+                    </Button>
+                    <Badge variant="outline" className="text-indigo-600 bg-indigo-50 border-indigo-200 font-bold animate-pulse">Agente Activo</Badge>
+                  </div>
+                </div>
+              </CardHeader>
+              
+              <CardContent className="flex-1 overflow-y-auto p-4 space-y-4 bg-slate-50/50">
+                {chatMessages.map((msg, idx) => (
+                  <div
+                    key={idx}
+                    className={`flex ${msg.role === "user" ? "justify-end" : "justify-start"}`}
+                  >
+                    <div
+                      className={`p-3 rounded-lg max-w-[85%] text-sm leading-relaxed ${
+                        msg.role === "user"
+                          ? "bg-indigo-600 text-white font-medium shadow-sm rounded-br-none"
+                          : "bg-white text-slate-800 border border-slate-200 rounded-bl-none shadow-xs"
+                      }`}
+                    >
+                      {msg.text}
+                    </div>
+                  </div>
+                ))}
+                {chatLoading && (
+                  <div className="flex justify-start">
+                    <div className="p-3 rounded-lg bg-white border text-slate-400 text-xs flex items-center gap-2 shadow-xs">
+                      <Loader2 className="h-4 w-4 animate-spin text-indigo-500" />
+                      Procesando instrucciones clínicas del chatbot...
+                    </div>
+                  </div>
+                )}
+              </CardContent>
+
+              <div className="p-3 border-t bg-slate-50 flex gap-2 items-center">
+                <Button
+                  type="button"
+                  variant={isListening ? "destructive" : "secondary"}
+                  size="icon"
+                  className={`h-10 w-10 shrink-0 border relative transition-all ${
+                    isListening 
+                      ? "animate-pulse bg-rose-600 text-white hover:bg-rose-700 border-rose-300" 
+                      : "bg-indigo-50 hover:bg-indigo-100 hover:text-indigo-700 text-indigo-600 border-indigo-200"
+                  }`}
+                  onClick={toggleListening}
+                  title={isListening ? "Detener dictado por voz" : "Dictar instrucción médica con el micrófono"}
+                >
+                  {isListening ? (
+                    <Mic className="h-5 w-5 text-white" />
+                  ) : (
+                    <Mic className="h-5 w-5" />
+                  )}
+                  {isListening && (
+                    <span className="absolute -top-1 -right-1 h-3 w-3 rounded-full bg-rose-500 border-2 border-white animate-ping" />
+                  )}
+                </Button>
+
+                <Input
+                  placeholder={
+                    isListening 
+                      ? "🎙️ Escuchando... Habla ahora con claridad..." 
+                      : "Escribe o presiona el micrófono para dictar..."
+                  }
+                  value={chatInput}
+                  onChange={e => setChatInput(e.target.value)}
+                  onKeyDown={e => {
+                    if (e.key === "Enter") {
+                      handleSendChatMessage();
+                    }
+                  }}
+                  className={`flex-1 bg-white text-sm transition-all h-10 ${
+                    isListening 
+                      ? "border-rose-400 focus-visible:ring-rose-500 bg-red-50/20 text-rose-900 font-medium placeholder-rose-400" 
+                      : ""
+                  }`}
+                />
+                <Button
+                  onClick={handleSendChatMessage}
+                  variant="default"
+                  className="bg-indigo-600 hover:bg-indigo-700 font-semibold text-white h-10 px-4"
+                  disabled={chatLoading}
+                >
+                  Enviar
+                </Button>
+              </div>
+            </Card>
+
+            {/* Guidance & Quick actions */}
+            <Card className="border-slate-200 pb-4 h-[520px] flex flex-col justify-between">
+              <div>
+                <CardHeader className="pb-2">
+                  <CardTitle className="text-sm font-bold text-slate-800 flex items-center gap-1.5">
+                    <AlertCircle className="h-4 w-4 text-indigo-500" />
+                    ¿Cómo funciona el Agente?
+                  </CardTitle>
+                </CardHeader>
+                <CardContent className="space-y-4 text-xs text-slate-600 leading-relaxed">
+                  <p>
+                    Este asistente utiliza un modelo de inteligencia artificial de Gemini conectado de forma directa a la base de datos clínica para facilitar la asignación de consultas.
+                  </p>
+                  <div className="p-3 bg-amber-50 rounded border border-amber-100 text-amber-950 font-medium font-sans">
+                    🎯 El sistema asume el rol de la <strong>Enfermera Sandra Tobón / Postrasplante</strong> para programar los controles de nefrología clínica.
+                  </div>
+                  <div className="space-y-1.5 mt-4">
+                    <span className="font-semibold text-slate-700 block text-[11px]">Sugerencias de uso rápido:</span>
+                    <ul className="list-disc pl-4 space-y-2">
+                      <li>
+                        <button
+                          onClick={() => setChatInput("Busca al paciente Garcia")}
+                          className="text-indigo-600 hover:underline text-left text-[11px]"
+                        >
+                          "Busca al paciente Garcia"
+                        </button>
+                      </li>
+                      <li>
+                        <button
+                          onClick={() => setChatInput("Muéstrame los horarios de los médicos")}
+                          className="text-indigo-600 hover:underline text-left text-[11px]"
+                        >
+                          "Muéstrame los horarios de los médicos"
+                        </button>
+                      </li>
+                      <li>
+                        <button
+                          onClick={() => setChatInput("¿Qué espacios libres hay para Dra. Parra el lunes 2026-05-25?")}
+                          className="text-indigo-600 hover:underline text-left text-[11px]"
+                        >
+                          "¿Qué espacios libres hay para Dra. Parra el lunes 2026-05-25?"
+                        </button>
+                      </li>
+                      <li>
+                        <button
+                          onClick={() => setChatInput("Asigna cita a PT-101 con Dr. Peña para lunes 2026-05-25 a las 09:00 AM")}
+                          className="text-indigo-600 hover:underline text-left text-[11px]"
+                        >
+                          "Asigna a PT-101 con Dr. Peña para 2026-05-25 a 09:00 AM"
+                        </button>
+                      </li>
+                    </ul>
+                  </div>
+                </CardContent>
+              </div>
+              <div className="px-6 pb-2">
+                <div className="text-[10px] text-slate-400 font-mono text-center">
+                  Longitudinal Clinical Agent Model v2
+                </div>
+              </div>
+            </Card>
+          </div>
+        </TabsContent>
+
+        <TabsContent value="settings" className="space-y-4">
+          <Card className="border-slate-200">
+            <CardHeader>
+              <CardTitle className="text-lg font-bold text-slate-800 flex items-center gap-2">
+                <Sliders className="h-5 w-5 text-indigo-500" />
+                Configuración de Franja de Atención por Médico
+              </CardTitle>
+              <CardDescription>
+                Establece los días de la semana, las horas de inicio y fin, y el intervalo de cada sesión de consulta para cada médico del servicio de trasplante.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="flex gap-2 border-b pb-4">
+                {doctors.map(doc => (
+                  <Button
+                    key={doc}
+                    type="button"
+                    variant={activeConfigDoc === doc ? "default" : "outline"}
+                    onClick={() => setActiveConfigDoc(doc)}
+                    className="text-xs"
+                  >
+                    {doc}
+                  </Button>
+                ))}
+              </div>
+
+              {activeConfigDoc && docSchedules[activeConfigDoc] && (
+                <div className="space-y-4 p-4 rounded-lg bg-slate-50/50 border border-slate-100 max-w-xl">
+                  <h4 className="font-semibold text-sm text-slate-700">Agenda Semanal del {activeConfigDoc}</h4>
+                  
+                  <div className="space-y-2">
+                    <Label className="text-xs text-slate-500">Días de Atención</Label>
+                    <div className="flex gap-2 flex-wrap">
+                      {[
+                        { label: "Lun", val: 1 },
+                        { label: "Mar", val: 2 },
+                        { label: "Mié", val: 3 },
+                        { label: "Jue", val: 4 },
+                        { label: "Vie", val: 5 },
+                        { label: "Sáb", val: 6 }
+                      ].map(day => {
+                        const isSelected = docSchedules[activeConfigDoc]?.days?.includes(day.val);
+                        return (
+                          <Button
+                            key={day.val}
+                            type="button"
+                            variant={isSelected ? "secondary" : "ghost"}
+                            className={`h-8 w-11 text-xs border ${
+                              isSelected ? "bg-indigo-100 text-indigo-700 border-indigo-200 font-semibold" : "border-slate-200 text-slate-500"
+                            }`}
+                            onClick={() => {
+                              const currentDays = [...(docSchedules[activeConfigDoc]?.days || [])];
+                              const newDays = currentDays.includes(day.val)
+                                ? currentDays.filter(d => d !== day.val)
+                                : [...currentDays, day.val].sort();
+                              setDocSchedules({
+                                ...docSchedules,
+                                [activeConfigDoc]: {
+                                  ...docSchedules[activeConfigDoc],
+                                  days: newDays
+                                }
+                              });
+                            }}
+                          >
+                            {day.label}
+                          </Button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label className="text-xs text-slate-500">Hora de Inicio</Label>
+                      <Input
+                        type="time"
+                        value={docSchedules[activeConfigDoc]?.startTime || "08:00"}
+                        onChange={e => {
+                          setDocSchedules({
+                            ...docSchedules,
+                            [activeConfigDoc]: {
+                              ...docSchedules[activeConfigDoc],
+                              startTime: e.target.value
+                            }
+                          });
+                        }}
+                      />
+                    </div>
+                    <div className="space-y-2">
+                      <Label className="text-xs text-slate-500">Hora de Fin</Label>
+                      <Input
+                        type="time"
+                        value={docSchedules[activeConfigDoc]?.endTime || "13:00"}
+                        onChange={e => {
+                          setDocSchedules({
+                            ...docSchedules,
+                            [activeConfigDoc]: {
+                              ...docSchedules[activeConfigDoc],
+                              endTime: e.target.value
+                            }
+                          });
+                        }}
+                      />
+                    </div>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-4">
+                    <div className="space-y-2">
+                      <Label className="text-xs text-slate-500">Intervalo de Atención</Label>
+                      <Select
+                        value={(docSchedules[activeConfigDoc]?.interval || 30).toString()}
+                        onValueChange={val => {
+                          setDocSchedules({
+                            ...docSchedules,
+                            [activeConfigDoc]: {
+                              ...docSchedules[activeConfigDoc],
+                              interval: parseInt(val, 10)
+                            }
+                          });
+                        }}
+                      >
+                        <SelectTrigger className="w-full">
+                          <SelectValue placeholder="Seleccionar" />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="15">Cada 15 minutos</SelectItem>
+                          <SelectItem value="20">Cada 20 minutos</SelectItem>
+                          <SelectItem value="30">Cada 30 minutos</SelectItem>
+                          <SelectItem value="45">Cada 45 minutos</SelectItem>
+                          <SelectItem value="60">Cada 60 minutos</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                    
+                    <div className="flex items-end justify-end">
+                      <Button
+                        type="button"
+                        className="w-full bg-emerald-600 hover:bg-emerald-700 text-white flex items-center gap-2 font-semibold"
+                        onClick={async () => {
+                          setIsSubmitting(true);
+                          try {
+                            const settingsRes = await fetch("/api/settings");
+                            const currentSettings = await settingsRes.json();
+                            
+                            const updatedSettings = {
+                              ...currentSettings,
+                              doctorSchedules: docSchedules
+                            };
+
+                            const saveRes = await fetch("/api/settings", {
+                              method: "POST",
+                              headers: { "Content-Type": "application/json" },
+                              body: JSON.stringify(updatedSettings)
+                            });
+                            
+                            if (saveRes.ok) {
+                              setSuccessMsg("¡Franjas de atención del médico configuradas con éxito!");
+                              setTimeout(() => setSuccessMsg(""), 4000);
+                            }
+                          } catch (err) {
+                            console.error("Error updating settings", err);
+                          } finally {
+                            setIsSubmitting(false);
+                          }
+                        }}
+                      >
+                        <CheckCircle2 className="h-4 w-4" />
+                        Guardar Franja
+                      </Button>
+                    </div>
+                  </div>
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </TabsContent>
       </Tabs>
 

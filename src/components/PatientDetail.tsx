@@ -482,7 +482,7 @@ export function PatientDetail() {
                   <div className="text-muted-foreground">{t('patients.inactivation_date')}</div>
                   <div className="font-medium">{profile?.clinical?.inactivationDate || profile?.inactivationDate || profile?.inactivation_date || "---"}</div>
                 </div>
-                <Button variant="outline" className="w-full mt-2" size="sm" onClick={() => startEdit("clinical", { entryDate: profile?.clinical?.entryDate || profile?.entryDate || patient.entryDate, medicalBoardDate: profile?.clinical?.medicalBoardDate || profile?.medicalBoardDate, dialysisStartDate: profile?.clinical?.dialysisStartDate || profile?.dialysisStartDate, dialysis: profile?.clinical?.dialysis || profile?.dialysis, lastConsultObs: profile?.clinical?.lastConsultObs || profile?.lastConsultObs, historySummary: profile?.clinical?.historySummary || profile?.historySummary, retransplant: profile?.clinical?.retransplant || profile?.retransplant, combinedTxType: profile?.clinical?.combinedTxType || profile?.combinedTxType, revisionDate: profile?.clinical?.revisionDate || profile?.revisionDate, lastConsultDate: profile?.clinical?.lastConsultDate || profile?.lastConsultDate, nextConsultDate: profile?.clinical?.nextConsultDate || profile?.nextConsultDate, surgeryConsult: profile?.clinical?.surgeryConsult || profile?.surgeryConsult, advanceDirectives: profile?.clinical?.advanceDirectives || profile?.advanceDirectives, covidVaccineDate: profile?.demographics?.covidVaccineDate || profile?.covidVaccineDate || profile?.clinical?.covidVaccineDate, studyDate: profile?.clinical?.studyDate || profile?.studyDate, serumLeftDate: profile?.clinical?.serumLeftDate || profile?.serumLeftDate, inactivationDate: profile?.clinical?.inactivationDate || profile?.inactivationDate, transplantDate: profile?.transplant?.transplantDate || profile?.transplantDate || patient.transplantDate, donorType: profile?.transplant?.donorType || profile?.donorType })}><Edit className="h-4 w-4 mr-2" /> {t('common.edit')}</Button>
+                <Button variant="outline" className="w-full mt-2" size="sm" onClick={() => startEdit("clinical", { transplantStatus: patient.transplantStatus, entryDate: profile?.clinical?.entryDate || profile?.entryDate || patient.entryDate, medicalBoardDate: profile?.clinical?.medicalBoardDate || profile?.medicalBoardDate, dialysisStartDate: profile?.clinical?.dialysisStartDate || profile?.dialysisStartDate, dialysis: profile?.clinical?.dialysis || profile?.dialysis, lastConsultObs: profile?.clinical?.lastConsultObs || profile?.lastConsultObs, historySummary: profile?.clinical?.historySummary || profile?.historySummary, retransplant: profile?.clinical?.retransplant || profile?.retransplant, combinedTxType: profile?.clinical?.combinedTxType || profile?.combinedTxType, revisionDate: profile?.clinical?.revisionDate || profile?.revisionDate, lastConsultDate: profile?.clinical?.lastConsultDate || profile?.lastConsultDate, nextConsultDate: profile?.clinical?.nextConsultDate || profile?.nextConsultDate, surgeryConsult: profile?.clinical?.surgeryConsult || profile?.surgeryConsult, advanceDirectives: profile?.clinical?.advanceDirectives || profile?.advanceDirectives, covidVaccineDate: profile?.demographics?.covidVaccineDate || profile?.covidVaccineDate || profile?.clinical?.covidVaccineDate, studyDate: profile?.clinical?.studyDate || profile?.studyDate, serumLeftDate: profile?.clinical?.serumLeftDate || profile?.serumLeftDate, inactivationDate: profile?.clinical?.inactivationDate || profile?.inactivationDate, transplantDate: profile?.transplant?.transplantDate || profile?.transplantDate || patient.transplantDate, donorType: profile?.transplant?.donorType || profile?.donorType })}><Edit className="h-4 w-4 mr-2" /> {t('common.edit')}</Button>
               </CardContent>
             </Card>
 
@@ -723,6 +723,20 @@ export function PatientDetail() {
 
             {editSection === "clinical" && (
               <>
+                <div className="grid grid-cols-2 gap-4 mb-4">
+                  <div className="space-y-2 col-span-2">
+                    <Label>Fase de Trasplante (Estado)</Label>
+                    <Select value={editData.transplantStatus || "PRE_TRANSPLANT_EVALUATION"} onValueChange={v => setEditData({...editData, transplantStatus: v})}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="PRE_TRANSPLANT_EVALUATION">Pre-Trasplante (Evaluación)</SelectItem>
+                        <SelectItem value="ACTIVE_WAITLIST">Lista de Espera Activa (Candidato Activo)</SelectItem>
+                        <SelectItem value="TEMPORARILY_INACTIVE_WAITLIST">Lista de Espera Inactiva (Temporal)</SelectItem>
+                        <SelectItem value="POST_TRANSPLANT_CHRONIC">Trasplantado</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>{t('patients.retransplant')}</Label>

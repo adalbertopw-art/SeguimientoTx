@@ -14,6 +14,9 @@ import { PatientProvider } from "@/contexts/PatientContext";
 
 interface DashboardStats {
   waitlistCandidates: number;
+  waitlistActiveCount?: number;
+  waitlistInEvaluationCount?: number;
+  waitlistInactiveCount?: number;
   postTxPatients: number;
   criticalAlerts: number;
   graftSurvivalRate: string;
@@ -82,9 +85,38 @@ function DashboardHome() {
             <CardTitle className="text-sm font-medium">{t('dashboard.waitlist_candidates')}</CardTitle>
             <CopyPlus className="h-4 w-4 text-muted-foreground" />
           </CardHeader>
-          <CardContent>
-            <div className="text-3xl font-extrabold text-blue-600">{stats?.waitlistCandidates || 0}</div>
-            <p className="text-xs text-muted-foreground mt-1">{t('dashboard.waitlist_desc')}</p>
+          <CardContent className="space-y-2 pb-3">
+            <div className="flex items-baseline justify-between">
+              <div className="text-3xl font-extrabold text-blue-600 font-sans tracking-tight">
+                {stats?.waitlistCandidates || 0}
+              </div>
+              <span className="text-[10px] uppercase font-bold tracking-wider text-muted-foreground">Total</span>
+            </div>
+            
+            <div className="grid grid-cols-2 gap-2 pt-2 border-t border-slate-100/80 text-xs">
+              <div className="flex flex-col">
+                <span className="text-[10px] text-emerald-600 font-bold tracking-tight flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                  {i18n.language === 'es' ? 'Activos' : 'Active'}
+                </span>
+                <span className="text-sm font-semibold text-foreground mt-0.5">
+                  {stats?.waitlistActiveCount ?? 0}
+                </span>
+              </div>
+              <div className="flex flex-col">
+                <span className="text-[10px] text-amber-600 font-bold tracking-tight flex items-center gap-1">
+                  <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                  {i18n.language === 'es' ? 'En Estudio' : 'In Study'}
+                </span>
+                <span className="text-sm font-semibold text-foreground mt-0.5">
+                  {stats?.waitlistInEvaluationCount ?? 0}
+                </span>
+              </div>
+            </div>
+            
+            <p className="text-[10px] text-muted-foreground leading-tight pt-1">
+              {stats?.waitlistInactiveCount ? `${stats.waitlistInactiveCount} ${i18n.language === 'es' ? 'temporales inactivos' : 'temporarily inactive'}` : t('dashboard.waitlist_desc')}
+            </p>
           </CardContent>
         </Card>
 

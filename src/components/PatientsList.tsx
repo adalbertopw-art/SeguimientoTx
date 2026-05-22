@@ -13,7 +13,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { initAuth, googleSignIn } from "@/services/auth";
-import { fetchSpreadsheetData, parseSheetToObjects } from "@/services/sheets";
+import { fetchSpreadsheetData, parseSheetToObjects, getSpreadsheetId } from "@/services/sheets";
 import { CSVImporter } from "@/components/CSVImporter";
 import { usePatients } from "@/contexts/PatientContext";
 
@@ -39,7 +39,7 @@ export function PatientsList() {
   // Sheets integration state
   const [needsAuth, setNeedsAuth] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
-  const SPREADSHEET_ID = '1IqdrWFbugOtMlFjdG4VVgJLHZwIEyxKR';
+  const SPREADSHEET_ID = getSpreadsheetId();
 
   const [quickRegOpen, setQuickRegOpen] = useState(false);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
@@ -128,7 +128,7 @@ export function PatientsList() {
         body: JSON.stringify({ patients: importedPatients })
       });
 
-      fetchPatients();
+      refreshPatients();
       alert(`${t('waitlist.import_success')}: ${importedPatients.length} pacientes sincronizados en servidor.`);
     } catch (error: any) {
       console.error('Import error:', error);
@@ -182,7 +182,7 @@ export function PatientsList() {
       setTimeout(() => {
         setIsSubmitting(false);
         setQuickRegOpen(false);
-        fetchPatients();
+        refreshPatients();
         setNewPatientStatus("Evaluación");
         setNewPatientTransplantDate("");
         setTimeout(() => setSuccessMsg(""), 3000);
@@ -204,7 +204,7 @@ export function PatientsList() {
       setTimeout(() => {
         setIsSubmitting(false);
         setBulkUploadOpen(false);
-        fetchPatients();
+        refreshPatients();
         setTimeout(() => setSuccessMsg(""), 3000);
       }, 800);
     } catch (err) {

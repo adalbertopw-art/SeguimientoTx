@@ -4,12 +4,32 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Save, Plus, Trash2, UserPlus, Mail } from "lucide-react";
+import { Save, Plus, Trash2, UserPlus, Mail, Edit, Check, X, FileSpreadsheet } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
+import { getSpreadsheetId, setSpreadsheetId } from "@/services/sheets";
 
 export function Settings() {
+  const [sheetId, setSheetIdState] = useState(getSpreadsheetId());
+  const [saveSuccess, setSaveSuccess] = useState(false);
+
+  const handleSaveSheetId = () => {
+    setSpreadsheetId(sheetId);
+    setSaveSuccess(true);
+    setTimeout(() => setSaveSuccess(false), 3000);
+  };
+  const formatRole = (role: string) => {
+    switch (role) {
+      case "ADMIN": return "Administrador";
+      case "DOCTOR": return "Nefrólogo";
+      case "NURSE": return "Enfermería General";
+      case "NURSE_PRE": return "Enfermera Pre-Trasplante";
+      case "NURSE_POST": return "Enfermera Post-Trasplante";
+      default: return role;
+    }
+  };
+
   const [config, setConfig] = useState<any>({
     reminders: {
       emailContacts: [],
@@ -26,6 +46,8 @@ export function Settings() {
   const [newDoc, setNewDoc] = useState("");
   
   const [newUser, setNewUser] = useState({ name: "", email: "", role: "ADMIN" });
+  const [editingUserId, setEditingUserId] = useState<string | null>(null);
+  const [editForm, setEditForm] = useState({ name: "", email: "", role: "ADMIN" });
 
   useEffect(() => {
     fetch("/api/settings")
@@ -100,6 +122,24 @@ export function Settings() {
       ...config,
       users: (config.users || []).filter((u: any) => u.id !== id)
     });
+    if (editingUserId === id) {
+      setEditingUserId(null);
+    }
+  };
+
+  const startEditUser = (user: any) => {
+    setEditingUserId(user.id);
+    setEditForm({ name: user.name, email: user.email, role: user.role });
+  };
+
+  const saveUserEdit = (id: string) => {
+    if (editForm.name && editForm.email) {
+      saveConfig({
+        ...config,
+        users: (config.users || []).map((u: any) => u.id === id ? { ...u, ...editForm } : u)
+      });
+      setEditingUserId(null);
+    }
   };
 
   if (loading) return <div className="p-8 text-center">Cargando configuración...</div>;
@@ -178,6 +218,53 @@ export function Settings() {
               </div>
             </CardContent>
           </Card>
+
+          <Card className="mt-4">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <FileSpreadsheet className="h-5 w-5 text-emerald-600" />
+                Configuración de Google Sheets (Importación)
+              </CardTitle>
+              <CardDescription>
+                Define el ID del documento de Google Sheets utilizado para sincronizar e importar pacientes de la Lista de Espera y Candidatos.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-4">
+              <div className="space-y-2">
+                <Label htmlFor="spreadsheet-id" className="font-semibold text-slate-800">ID de Google Sheet</Label>
+                <div className="flex gap-2">
+                  <Input 
+                    id="spreadsheet-id"
+                    value={sheetId}
+                    onChange={(e) => setSheetIdState(e.target.value)}
+                    placeholder="Ej. 1IqdrWFbugOtMlFjdG4VVgJLHZwIEyxKR"
+                    className="font-mono text-xs max-w-xl"
+                  />
+                  <Button onClick={handleSaveSheetId} variant="default" className="bg-emerald-600 hover:bg-emerald-700 whitespace-nowrap">
+                    <Save className="h-4 w-4 mr-2" /> Guardar ID
+                  </Button>
+                </div>
+                {saveSuccess && (
+                  <p className="text-xs text-emerald-600 font-semibold animate-pulse">✓ ¡ID de Google Sheet guardado exitosamente!</p>
+                )}
+              </div>
+              
+              <div className="rounded-lg bg-amber-50 border border-amber-200 p-4 text-xs text-amber-800 space-y-2.5">
+                <p className="font-bold text-amber-950 flex items-center gap-1.5">
+                  ⚠️ Nota de compatibilidad sobre archivos de Excel (.xlsx):
+                </p>
+                <p className="leading-relaxed">
+                  Si ves un error que dice <strong>"This operation is not supported for this document. The document must not be an Office file."</strong>, significa que el archivo cargado en Google Drive está en formato de Excel de Microsoft (.xlsx).
+                </p>
+                <p className="font-semibold text-amber-900 mt-2">Cómo resolverlo en 3 simples pasos:</p>
+                <ol className="list-decimal pl-5 space-y-1 text-slate-700">
+                  <li>Abre ese archivo (.xlsx) cargado en tu navegador usando Google Drive.</li>
+                  <li>En el menú superior de Google Sheets, haz clic en <strong className="text-slate-900">Archivo</strong> &gt; <strong className="text-slate-900">Guardar como hoja de cálculo de Google</strong>.</li>
+                  <li>Esto generará un nuevo archivo nativo de Google Sheets. Abre ese nuevo documento, copia su ID de la barra de direcciones (es la cadena larga de caracteres entre <code className="bg-amber-100 px-1 py-0.5 rounded text-amber-900 font-medium">/d/</code> y <code className="bg-amber-100 px-1 py-0.5 rounded text-amber-900 font-medium">/edit</code>) y colócalo aquí arriba.</li>
+                </ol>
+              </div>
+            </CardContent>
+          </Card>
         </TabsContent>
 
         <TabsContent value="doctors" className="space-y-4">
@@ -250,7 +337,9 @@ export function Settings() {
                     <SelectContent>
                       <SelectItem value="ADMIN">Administrador</SelectItem>
                       <SelectItem value="DOCTOR">Nefrólogo</SelectItem>
-                      <SelectItem value="NURSE">Enfermería</SelectItem>
+                      <SelectItem value="NURSE">Enfermería General</SelectItem>
+                      <SelectItem value="NURSE_PRE">Enfermera Pre-Trasplante</SelectItem>
+                      <SelectItem value="NURSE_POST">Enfermera Post-Trasplante</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
@@ -272,14 +361,61 @@ export function Settings() {
                   <TableBody>
                     {(config.users || []).map((user: any) => (
                       <TableRow key={user.id}>
-                        <TableCell className="font-medium">{user.name}</TableCell>
-                        <TableCell>{user.email}</TableCell>
-                        <TableCell>{user.role}</TableCell>
-                        <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" onClick={() => removeUser(user.id)}>
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
-                        </TableCell>
+                        {editingUserId === user.id ? (
+                          <>
+                            <TableCell>
+                              <Input 
+                                value={editForm.name} 
+                                onChange={e => setEditForm({...editForm, name: e.target.value})} 
+                                className="h-8 py-1"
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Input 
+                                value={editForm.email} 
+                                onChange={e => setEditForm({...editForm, email: e.target.value})} 
+                                className="h-8 py-1"
+                              />
+                            </TableCell>
+                            <TableCell>
+                              <Select 
+                                value={editForm.role} 
+                                onValueChange={v => setEditForm({...editForm, role: v})}
+                              >
+                                <SelectTrigger className="h-8 py-0"><SelectValue /></SelectTrigger>
+                                <SelectContent>
+                                  <SelectItem value="ADMIN">Administrador</SelectItem>
+                                  <SelectItem value="DOCTOR">Nefrólogo</SelectItem>
+                                  <SelectItem value="NURSE">Enfermería General</SelectItem>
+                                  <SelectItem value="NURSE_PRE">Enfermera Pre-Trasplante</SelectItem>
+                                  <SelectItem value="NURSE_POST">Enfermera Post-Trasplante</SelectItem>
+                                </SelectContent>
+                              </Select>
+                            </TableCell>
+                            <TableCell className="text-right space-x-1 whitespace-nowrap">
+                              <Button size="sm" variant="outline" className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700" onClick={() => saveUserEdit(user.id)}>
+                                <Check className="h-4 w-4" />
+                              </Button>
+                              <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => setEditingUserId(null)}>
+                                <X className="h-4 w-4 text-slate-500" />
+                              </Button>
+                            </TableCell>
+                          </>
+                        ) : (
+                          <>
+                            <TableCell className="font-bold">{user.name}</TableCell>
+                            <TableCell className="font-mono text-xs text-slate-600">{user.email}</TableCell>
+                            <TableCell className="font-medium text-slate-700">{formatRole(user.role)}</TableCell>
+                            <TableCell className="text-right space-x-1 whitespace-nowrap">
+                              <Button variant="ghost" size="sm" onClick={() => startEditUser(user)}>
+                                <Edit className="h-4 w-4 text-slate-500 hover:text-primary" />
+                              </Button>
+                              <Button variant="ghost" size="sm" onClick={() => removeUser(user.id)}>
+                                <Trash2 className="h-4 w-4 text-destructive" />
+                              </Button>
+                            </TableCell>
+                          </>
+                        )}
                       </TableRow>
                     ))}
                     {(config.users || []).length === 0 && (

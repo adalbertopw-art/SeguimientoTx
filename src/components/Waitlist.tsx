@@ -9,7 +9,7 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@
 import { Badge } from "@/components/ui/badge";
 import { initAuth, googleSignIn, getAccessToken } from "@/services/auth";
 import { sendEmail } from "@/services/gmailService";
-import { fetchSpreadsheetData, parseSheetToObjects } from "@/services/sheets";
+import { fetchSpreadsheetData, parseSheetToObjects, getSpreadsheetId } from "@/services/sheets";
 import { CSVImporter } from "@/components/CSVImporter";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
@@ -21,6 +21,7 @@ import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
 
 import { Patient } from "@/types";
+import { usePatients } from "@/contexts/PatientContext";
 
 import { ColumnManager, ColumnDef } from "./ColumnManager";
 
@@ -65,6 +66,7 @@ const DEFAULT_ACTIVE_COLUMNS: ColumnDef[] = [
 
 export function Waitlist() {
   const { t } = useTranslation();
+  const { refreshPatients } = usePatients();
   const [activeColumns, setActiveColumns] = useState<ColumnDef[]>([]);
   const [candidates, setCandidates] = useState<Patient[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
@@ -76,7 +78,16 @@ export function Waitlist() {
   const [needsAuth, setNeedsAuth] = useState(false);
   const [isImporting, setIsImporting] = useState(false);
   const [isSendingEmails, setIsSendingEmails] = useState(false);
-  const SPREADSHEET_ID = '1IqdrWFbugOtMlFjdG4VVgJLHZwIEyxKR';
+  const SPREADSHEET_ID = getSpreadsheetId();
+
+  // Custom email confirmation modals
+  const [isConfirmingAlerts, setIsConfirmingAlerts] = useState(false);
+  const [recipientsPreview, setRecipientsPreview] = useState<string[]>([]);
+  const [sentSuccessDetails, setSentSuccessDetails] = useState<{
+    recipients: string[];
+    patientCount: number;
+    patientNames: string[];
+  } | null>(null);
 
   useEffect(() => {
     // Check initial auth state
@@ -165,6 +176,7 @@ export function Waitlist() {
         body: JSON.stringify({ patients: mappedNewCandidates })
       });
 
+      refreshPatients();
       const updatedRes = await fetch('/api/waitlist');
       const updatedData = await updatedRes.json();
       setCandidates(updatedData.data);
@@ -203,7 +215,7 @@ export function Waitlist() {
     return <span className="w-2 h-2 rounded-full bg-red-500 inline-block mr-1"></span>;
   };
 
-  const handleSendAlerts = async () => {
+  const onPreSendAlerts = async () => {
     const patientsWithAlerts = candidates.filter(c => c.alerts && c.alerts.length > 0);
     
     if (patientsWithAlerts.length === 0) {
@@ -211,10 +223,26 @@ export function Waitlist() {
       return;
     }
 
-    const confirmed = window.confirm(`Se enviará un correo con el resumen de ${patientsWithAlerts.length} pacientes con alertas pendientes. ¿Desea continuar?`);
-    if (!confirmed) return;
+    // Load setting emails dynamically
+    let configuredEmails = ["apena.dr@gmail.com"];
+    try {
+      const res = await fetch("/api/settings").then(r => r.json());
+      if (res?.reminders?.emailContacts?.length > 0) {
+        configuredEmails = Array.from(new Set([...configuredEmails, ...res.reminders.emailContacts]));
+      }
+    } catch (e) {
+      console.warn("Could not load setting emails", e);
+    }
 
+    setRecipientsPreview(configuredEmails);
+    setIsConfirmingAlerts(true);
+  };
+
+  const executeSendAlerts = async () => {
+    const patientsWithAlerts = candidates.filter(c => c.alerts && c.alerts.length > 0);
+    setIsConfirmingAlerts(false);
     setIsSendingEmails(true);
+    
     try {
       if (needsAuth) {
         const result = await googleSignIn();
@@ -226,23 +254,47 @@ export function Waitlist() {
       }
 
       const alertDetails = patientsWithAlerts.map(p => 
-        `<li><b>${p.patientName}</b> (${p.patientId}): ${p.alerts.map((a: any) => a.title).join(', ')}</li>`
+        `<li style="margin-bottom: 8px;"><b>${p.patientName}</b> (${p.patientId}): <span style="color: #b91c1c;">${p.alerts.map((a: any) => a.title).join(', ')}</span></li>`
       ).join('');
 
       const body = `
-        <h3>Resumen de Alertas de Trasplante</h3>
-        <p>Se han detectado los siguientes pacientes con temas pendientes:</p>
-        <ul>${alertDetails}</ul>
-        <p>Por favor revise la plataforma para más detalles.</p>
+        <div style="font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, Helvetica, Arial, sans-serif; color: #334155; max-width: 600px; border: 1px solid #e2e8f0; padding: 24px; border-radius: 12px; background-color: #ffffff; box-shadow: 0 4px 6px -1px rgba(0,0,0,0.05);">
+          <div style="text-align: center; margin-bottom: 20px;">
+            <span style="font-size: 40px;">⚠️</span>
+            <h2 style="color: #0f172a; margin: 10px 0 0 0; font-size: 20px; font-weight: 700;">Reporte de Alertas del Portal Clínico</h2>
+          </div>
+          <p style="font-size: 14px; line-height: 1.5; color: #475569;">Estimado equipo de coordinación y enfermería de trasplantes,</p>
+          <p style="font-size: 14px; line-height: 1.5; color: #475569;">Se han detectado los siguientes <strong>${patientsWithAlerts.length}</strong> pacientes en lista de espera de trasplante renal con alertas u observaciones pendientes:</p>
+          <ul style="line-height: 1.6; padding-left: 20px; font-size: 14px; margin: 20px 0;">
+            ${alertDetails}
+          </ul>
+          <p style="font-size: 14px; line-height: 1.5; color: #475569; margin-top: 24px;">Por favor inicie sesión en la plataforma de trasplantes para realizar el seguimiento, verificar las órdenes médicas pendientes y agendar los controles correspondientes.</p>
+          <div style="margin-top: 32px; font-size: 11px; color: #94a3b8; border-top: 1px solid #e2e8f0; padding-top: 16px; text-align: center; line-height: 1.4;">
+            Este correo es confidencial y contiene información médica protegida por la ley 1581 (Habeas Data) y normativas de seguridad de la información. No reenviar.
+          </div>
+        </div>
       `;
 
-      await sendEmail({
-        to: "apena.dr@gmail.com",
-        subject: "Alertas Pendientes - Plataforma de Trasplantes",
-        body
-      });
+      // Sending email to each of the recipients in parallel
+      await Promise.all(recipientsPreview.map(async (email) => {
+        try {
+          await sendEmail({
+            to: email,
+            subject: `⚠️ Alertas Pendientes - ${patientsWithAlerts.length} Pacientes en Lista`,
+            body
+          });
+          console.log(`Successfully dispatched alert to ${email}`);
+        } catch (err) {
+          console.error(`Error sending email to ${email}:`, err);
+          throw err;
+        }
+      }));
 
-      alert(t('common.alerts_sent'));
+      setSentSuccessDetails({
+        recipients: recipientsPreview,
+        patientCount: patientsWithAlerts.length,
+        patientNames: patientsWithAlerts.map(p => p.patientName)
+      });
     } catch (error: any) {
       console.error('Email error:', error);
       alert(`Error al enviar correos: ${error.message}`);
@@ -334,6 +386,7 @@ export function Waitlist() {
       });
 
       if (res.ok) {
+        refreshPatients();
         fetch('/api/waitlist').then(r => r.json()).then(d => setCandidates(d.data || []));
         setNewPatientOpen(false);
         // Reset form
@@ -749,7 +802,7 @@ export function Waitlist() {
           <Button 
             variant="outline"
             className="flex items-center gap-2"
-            onClick={handleSendAlerts}
+            onClick={onPreSendAlerts}
             disabled={isSendingEmails}
           >
             {isSendingEmails ? <Loader2 className="h-4 w-4 animate-spin" /> : <Mail className="h-4 w-4" />}
@@ -776,7 +829,7 @@ export function Waitlist() {
         }}
       />
 
-      <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
         <Card>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">{t('waitlist.active_candidates')}</CardTitle>
@@ -784,6 +837,15 @@ export function Waitlist() {
           </CardHeader>
           <CardContent>
             <div className="text-2xl font-bold">{analytics.activeCandidates || 0}</div>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+            <CardTitle className="text-sm font-medium">{t('waitlist.study_candidates')}</CardTitle>
+            <FileText className="h-4 w-4 text-blue-500" />
+          </CardHeader>
+          <CardContent>
+            <div className="text-2xl font-bold">{analytics.studyCandidates || 0}</div>
           </CardContent>
         </Card>
         <Card>
@@ -1075,6 +1137,116 @@ export function Waitlist() {
           </Card>
         </TabsContent>
       </Tabs>
+
+      {/* Modal de Confirmación previo al envío */}
+      <Dialog open={isConfirmingAlerts} onOpenChange={setIsConfirmingAlerts}>
+        <DialogContent className="sm:max-w-[550px]">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2 text-amber-600">
+              <AlertCircle className="h-5 w-5" />
+              Confirmar Envío de Alertas por Correo
+            </DialogTitle>
+            <DialogDescription>
+              Se ha estructurado un reporte clínico consolidado para notificar al equipo sobre pendientes críticos.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-3">
+            <div className="rounded-lg bg-amber-50 border border-amber-200 p-3.5 space-y-1">
+              <p className="text-xs font-semibold text-amber-900">
+                Pacientes que tienen alertas pendientes:
+              </p>
+              <div className="max-h-[140px] overflow-y-auto mt-2 pr-1 space-y-1.5 scrollbar-thin">
+                {candidates
+                  .filter(c => c.alerts && c.alerts.length > 0)
+                  .map(c => (
+                    <div key={c.id} className="text-xs flex items-start gap-1 text-slate-700 bg-white/60 px-2 py-1 rounded border border-amber-100/50">
+                      <span className="font-bold text-slate-800 shrink-0">{c.patientName}</span>
+                      <span className="text-muted-foreground mr-1">({c.patientId}):</span>
+                      <span className="text-destructive font-semibold truncate flex-1">
+                        {c.alerts.map((a: any) => a.title).join(", ")}
+                      </span>
+                    </div>
+                  ))}
+              </div>
+            </div>
+
+            <div className="space-y-2">
+              <Label className="text-xs font-bold text-slate-700">Correos electrónicos de destino:</Label>
+              <div className="flex flex-wrap gap-1.5 max-h-[80px] overflow-y-auto p-1.5 bg-slate-50 border rounded-md">
+                {recipientsPreview.map((email, idx) => (
+                  <Badge key={idx} variant="secondary" className="font-mono text-[10px] bg-white border border-slate-200 text-slate-700">
+                    {email}
+                  </Badge>
+                ))}
+              </div>
+              <p className="text-[10px] text-muted-foreground leading-tight">
+                * Estos destinatarios están configurados en el panel de <strong>Configuración &gt; Gestión de Usuarios / Nefrólogos</strong>.
+              </p>
+            </div>
+          </div>
+
+          <DialogFooter className="bg-slate-50 border-t p-4 -mx-6 -mb-6 rounded-b-lg">
+            <Button variant="outline" size="sm" onClick={() => setIsConfirmingAlerts(false)}>
+              Cancelar
+            </Button>
+            <Button size="sm" onClick={executeSendAlerts} className="bg-primary hover:bg-primary/95 font-bold">
+              <Mail className="h-4 w-4 mr-2" /> Confirmar y Enviar Reporte
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Modal de Éxito / Confirmación de Envío */}
+      <Dialog open={sentSuccessDetails !== null} onOpenChange={(open) => !open && setSentSuccessDetails(null)}>
+        <DialogContent className="sm:max-w-[500px] border-emerald-200 bg-white">
+          <DialogHeader className="text-center sm:text-left">
+            <div className="mx-auto sm:mx-0 h-10 w-10 rounded-full bg-emerald-100 flex items-center justify-center text-emerald-600 mb-2">
+              <UserCheck className="h-5 w-5" />
+            </div>
+            <DialogTitle className="text-emerald-800 text-lg flex items-center gap-1.5 justify-center sm:justify-start">
+              📬 Correo Enviado Exitosamente
+            </DialogTitle>
+            <DialogDescription className="text-emerald-700/80">
+              Se han enviado las notificaciones de alertas médicas a los destinatarios configurados de forma segura con la API de Gmail.
+            </DialogDescription>
+          </DialogHeader>
+
+          <div className="space-y-4 py-2 border-t border-slate-100 mt-2">
+            <div className="space-y-1.5 text-xs text-slate-700">
+              <span className="font-bold text-slate-800">Correos Notificados:</span>
+              <ul className="list-disc pl-5 mt-1 text-slate-600 font-mono space-y-0.5">
+                {sentSuccessDetails?.recipients.map((email, i) => (
+                  <li key={i}>{email}</li>
+                ))}
+              </ul>
+            </div>
+
+            <div className="space-y-1 text-xs text-slate-700 bg-slate-50 p-3 rounded-lg border">
+              <div className="flex justify-between border-b pb-1 mb-1.5 font-bold text-slate-800">
+                <span>Pacientes Reportados</span>
+                <Badge variant="outline" className="bg-white text-primary text-[10px] scale-90">
+                  {sentSuccessDetails?.patientCount} Registros
+                </Badge>
+              </div>
+              <div className="max-h-[80px] overflow-y-auto space-y-1 pr-1 font-sans text-slate-600">
+                {sentSuccessDetails?.patientNames.map((name, idx) => (
+                  <div key={idx} className="flex items-center gap-1">
+                    <span className="text-emerald-500 font-bold">✓</span>
+                    <span>{name}</span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          <DialogFooter className="bg-slate-50 border-t p-4 -mx-6 -mb-6 rounded-b-lg">
+            <Button className="w-full sm:w-auto bg-emerald-600 hover:bg-emerald-700 text-white font-bold" onClick={() => setSentSuccessDetails(null)}>
+              Entendido
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

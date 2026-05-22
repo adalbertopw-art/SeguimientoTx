@@ -3,7 +3,8 @@ import path from "path";
 import { createServer as createViteServer } from "vite";
 import * as dotenv from "dotenv";
 import cron from "node-cron";
-import { GoogleGenAI } from "@google/genai";
+import { GoogleGenAI, Type } from "@google/genai";
+import fs from "fs";
 
 dotenv.config();
 
@@ -15,18 +16,59 @@ async function startServer() {
   app.use(express.json({ limit: "50mb" }));
   app.use(express.urlencoded({ limit: "50mb", extended: true }));
 
-  let mockSettings = {
+  const SETTINGS_FILE_PATH = path.join(process.cwd(), "settings.json");
+
+  const defaultSettings = {
     reminders: {
       emailContacts: ["coordinacion.tx@hospital.com", "enfermeria.tx@hospital.com"],
       autoSend: true
     },
     nephrologists: ["Dr. Peña", "Dra. Parra", "Dr. Gelvez"],
+    doctorSchedules: {
+      "Dr. Peña": {
+        days: [1, 2, 3, 4], // Lunes a Jueves
+        startTime: "08:00",
+        endTime: "12:30",
+        interval: 30
+      },
+      "Dra. Parra": {
+        days: [1, 2, 3, 4], // Lunes a Jueves
+        startTime: "08:00",
+        endTime: "12:30",
+        interval: 30
+      },
+      "Dr. Gelvez": {
+        days: [1, 2, 3, 4], // Lunes a Jueves
+        startTime: "10:00",
+        endTime: "14:00",
+        interval: 30
+      }
+    },
     users: [
       { id: "1", name: "Dr. Peña", email: "dr.pena@hospital.com", role: "DOCTOR" },
       { id: "2", name: "Dra. Parra", email: "dra.parra@hospital.com", role: "DOCTOR" },
-      { id: "3", name: "Coordinador", email: "coord@hospital.com", role: "ADMIN" }
+      { id: "3", name: "Coordinador", email: "coord@hospital.com", role: "ADMIN" },
+      { id: "4", name: "Enf. Sandra Tobón", email: "sandra.pre@hospital.com", role: "NURSE_PRE" },
+      { id: "5", name: "Enf. Liliana Gómez", email: "liliana.post@hospital.com", role: "NURSE_POST" }
     ]
   };
+
+  let mockSettings = { ...defaultSettings };
+
+  // Load persistent settings if file exists
+  try {
+    if (fs.existsSync(SETTINGS_FILE_PATH)) {
+      const savedData = fs.readFileSync(SETTINGS_FILE_PATH, "utf-8");
+      mockSettings = JSON.parse(savedData);
+      if (!mockSettings.doctorSchedules) {
+        mockSettings.doctorSchedules = defaultSettings.doctorSchedules;
+      }
+    } else {
+      fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(defaultSettings, null, 2), "utf-8");
+    }
+  } catch (err) {
+    console.error("Error with persistent settings.json file:", err);
+  }
 
   app.get("/api/settings", (req, res) => {
     res.json(mockSettings);
@@ -34,6 +76,11 @@ async function startServer() {
 
   app.post("/api/settings", (req, res) => {
     mockSettings = req.body;
+    try {
+      fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(mockSettings, null, 2), "utf-8");
+    } catch (err) {
+      console.error("Error writing to settings.json:", err);
+    }
     res.json({ success: true });
   });
 
@@ -44,7 +91,9 @@ async function startServer() {
 
   // Appointment Management APIs
   let mockAppointments: any[] = [
-    { id: "A1", patientId: "PT-101", patientName: "Garcia, Juan", provider: "Dr. Miller", date: "2026-05-20", time: "09:00 AM", type: "Post-TX Follow-up", status: "Scheduled", modality: "In-Person" }
+    { id: "A1", patientId: "PT-101", patientName: "Garcia, Juan", provider: "Dr. Peña", date: "2026-05-20", time: "09:00 AM", type: "Post-TX Follow-up", status: "Scheduled", modality: "In-Person", remindersSent: 1 },
+    { id: "A2", patientId: "PT-102", patientName: "Rodriguez, Maria", provider: "Dra. Parra", date: "2026-05-25", time: "10:30 AM", type: "EVAL", status: "Confirmed", modality: "In-Person", remindersSent: 2 },
+    { id: "A3", patientId: "PT-103", patientName: "Cubillos, Yulieth", provider: "Dr. Gelvez", date: "2026-05-28", time: "11:00 AM", type: "FOLLOWUP", status: "Unconfirmed", modality: "In-Person", remindersSent: 0 }
   ];
   let mockPatients: any[] = [
     { id: "PT-101", mrn: "MRN-7721", firstName: "Juan", lastName: "Garcia", bloodType: "O+", transplantStatus: "POST_TRANSPLANT_CHRONIC", entryDate: "2022-05-15", transplantDate: "2024-05-15", dialysisStatus: false, activeFollowupStatus: true, phone: "555-0101", age: 46, sex: "M", insurer: "EPS Sura", regimen: "Contributivo" },
@@ -60,7 +109,7 @@ async function startServer() {
   ];
   let mockClinicalEvents: any[] = [
     { event_id: "E1", patient_id: "PT-101", related_entity_type: "PATIENT", related_entity_id: "PT-101", event_type: "PATIENT_CREATED", event_timestamp: "2022-05-10T10:00:00Z", actor: "SYSTEM", payload_json: {}, audit_metadata: { source: "INITIAL_SEED" } },
-    { event_id: "E2", patient_id: "PT-101", related_entity_type: "TRANSPLANT", related_entity_id: "TX-998", event_type: "TRANSPLANT_COMPLETED", event_timestamp: "2024-05-15T08:00:00Z", actor: "Dr. Miller", payload_json: { donor: "Deceased" }, audit_metadata: {} }
+    { event_id: "E2", patient_id: "PT-101", related_entity_type: "TRANSPLANT", related_entity_id: "TX-998", event_type: "TRANSPLANT_COMPLETED", event_timestamp: "2024-05-15T08:00:00Z", actor: "Dr. Peña", payload_json: { donor: "Deceased" }, audit_metadata: {} }
   ];
   let mockPatientProfiles: Record<string, any> = {    "PT-101": { 
       demographics: { dob: "1980-05-15", age: 46, sex: "M", weight: 75, height: 178, covidVaccineDate: "2021-08-12" },
@@ -838,9 +887,25 @@ async function startServer() {
       }
     }
 
+    // Map transplantStatus to Spanish waitlist standard status
+    let status = "Evaluación";
+    const ts = p.transplantStatus || "";
+    if (ts === "ACTIVE_WAITLIST" || ts === "WAITLIST_ACTIVE") {
+      status = "Activo";
+    } else if (ts === "PRE_TRANSPLANT_EVALUATION") {
+      status = "Evaluación";
+    } else if (ts === "TEMPORARILY_INACTIVE_WAITLIST" || ts === "INACTIVE_WAITLIST") {
+      status = "Inactivo";
+    } else if (ts === "POST_TRANSPLANT_CHRONIC" || ts === "POST_TRANSPLANT_EARLY" || ts === "TRANSPLANT_ADMISSION") {
+      status = "Trasplantado";
+    } else {
+      status = p.status || "Evaluación";
+    }
+
     // Return the homogenized Patient object
     return {
       ...p,
+      status,
       patientId: p.patientId || p.mrn || p.id,
       mrn: p.mrn || p.patientId || p.id,
       patientName,
@@ -967,6 +1032,248 @@ async function startServer() {
     }
   });
 
+  // Helper for Doctor Slot Generation
+  function getSlotsForDoctor(provider: string, dateStr: string) {
+    let sched = (mockSettings as any).doctorSchedules?.[provider];
+    if (!sched) {
+      if (provider === "Dr. Peña" || provider === "Dra. Parra") {
+        sched = { days: [1, 2, 3, 4], startTime: "08:00", endTime: "12:30", interval: 30 };
+      } else if (provider === "Dr. Gelvez") {
+        sched = { days: [1, 2, 3, 4], startTime: "10:00", endTime: "14:00", interval: 30 };
+      } else {
+        sched = { days: [1, 2, 3, 4, 5], startTime: "08:00", endTime: "12:00", interval: 30 };
+      }
+    }
+
+    const dateObj = new Date(dateStr + "T12:00:00");
+    const day = dateObj.getDay(); // 0 = Sunday, 1 = Monday, ...
+    
+    if (!sched.days.includes(day)) {
+      return [];
+    }
+
+    const slots: string[] = [];
+    const [startH, startM] = sched.startTime.split(":").map(Number);
+    const [endH, endM] = sched.endTime.split(":").map(Number);
+    const interval = sched.interval || 30;
+
+    let currentMinutes = startH * 60 + startM;
+    const endMinutes = endH * 60 + endM;
+
+    while (currentMinutes + interval <= endMinutes) {
+      const h = Math.floor(currentMinutes / 60);
+      const m = currentMinutes % 60;
+      
+      const ampm = h >= 12 ? "PM" : "AM";
+      const displayH = h % 12 === 0 ? 12 : h % 12;
+      const formattedH = displayH.toString().padStart(2, "0");
+      const formattedM = m.toString().padStart(2, "0");
+      const formattedTime = `${formattedH}:${formattedM} ${ampm}`;
+
+      slots.push(formattedTime);
+      currentMinutes += interval;
+    }
+
+    const occupiedSlots = mockAppointments
+      .filter(a => a.provider === provider && a.date === dateStr && a.status !== "Canceled")
+      .map(a => (a.time || "").toString().trim());
+
+    return slots.filter(slot => !occupiedSlots.includes(slot));
+  }
+
+  app.get("/api/appointments/slots", (req, res) => {
+    const { provider, date } = req.query;
+    if (!provider || !date) {
+      return res.status(400).json({ error: "Provider and date are required query parameters" });
+    }
+    const slots = getSlotsForDoctor(provider.toString(), date.toString());
+    res.json({ slots });
+  });
+
+  app.post("/api/appointments/chat", async (req, res) => {
+    const { message, history } = req.body;
+    if (!message) {
+      return res.status(400).json({ error: "Message is required" });
+    }
+
+    const apiKey = process.env.GEMINI_API_KEY;
+    if (!apiKey) {
+      return res.status(500).json({
+        error: "GEMINI_API_KEY is not configured. Please add it in AI Studio panel."
+      });
+    }
+
+    try {
+      const ai = new GoogleGenAI({
+        apiKey,
+        httpOptions: {
+          headers: {
+            'User-Agent': 'aistudio-build',
+          }
+        }
+      });
+
+      let contents: any[] = [];
+      if (history && Array.isArray(history)) {
+        contents = history.map((h: any) => ({
+          role: h.role === "user" ? "user" : "model",
+          parts: [{ text: h.text }]
+        }));
+      }
+      contents.push({ role: "user", parts: [{ text: message }] });
+
+      const tools = [{
+        functionDeclarations: [
+          {
+            name: "findPatient",
+            description: "Locates patients by name, surname, ID, phone, or MRN in the transplant database.",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                query: { type: Type.STRING, description: "Search term like 'Juan García' or patient code 'PT-101'" }
+              },
+              required: ["query"]
+            }
+          },
+          {
+            name: "getDoctorSchedules",
+            description: "Gets standard shifts/hours and available days of week config for all physicians.",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {}
+            }
+          },
+          {
+            name: "getAvailableSlots",
+            description: "Gets the list of dynamic free 30-minute slots for a given doctor on a specific date (YYYY-MM-DD).",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                provider: { type: Type.STRING, description: "Doctor's exact name (e.g., Dr. Peña, Dra. Parra, Dr. Gelvez)" },
+                date: { type: Type.STRING, description: "Target date in YYYY-MM-DD format" }
+              },
+              required: ["provider", "date"]
+            }
+          },
+          {
+            name: "scheduleAppointment",
+            description: "Books and registers an appointment in the database.",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                patientId: { type: Type.STRING, description: "Patient individual ID (e.g. PT-101)" },
+                date: { type: Type.STRING, description: "Target date in YYYY-MM-DD format" },
+                time: { type: Type.STRING, description: "Available time slot (e.g., 09:30 AM or 10:00 AM)" },
+                type: { type: Type.STRING, description: "Appointment category (EVAL, FOLLOWUP or COORD)" },
+                provider: { type: Type.STRING, description: "Target doctor name (e.g., Dr. Peña)" }
+              },
+              required: ["patientId", "date", "time", "type", "provider"]
+            }
+          }
+        ]
+      }];
+
+      let response = await ai.models.generateContent({
+        model: "gemini-3.5-flash",
+        contents,
+        config: {
+          systemInstruction: "Eres un Asistente Conversacional Inteligente para la asignación de citas médicas de trasplante renal. Tu usuario es la Enfermera de Postrasplante. Responde de manera concisa y clara en español. Tu objetivo es agendar las citas ayudándole a buscar pacientes, consultar agendas, proponer horas disponibles reales para cada doctor y registrar la cita. Cuando llames a findPatient y devuelvas resultados, facilítale los IDs de los pacientes para continuar el proceso. Si se registra la cita de manera exitosa, resume los detalles de la confirmación (Nombre del paciente, médico, fecha, hora).",
+          tools,
+        }
+      });
+
+      let attempts = 0;
+      while (response.functionCalls && response.functionCalls.length > 0 && attempts < 5) {
+        attempts++;
+        const functionCalls = response.functionCalls;
+        
+        // Pass the complete content object returned from the candidate, which preserves the thoughts and thought signatures
+        if (response.candidates?.[0]?.content) {
+          contents.push(response.candidates[0].content);
+        } else {
+          const modelParts = functionCalls.map(fc => ({
+            functionCall: {
+              name: fc.name,
+              args: fc.args
+            }
+          }));
+          contents.push({ role: "model", parts: modelParts });
+        }
+
+        const toolResponseParts = [];
+        for (const fc of functionCalls) {
+          let functionResult: any = {};
+          
+          if (fc.name === "findPatient") {
+            const query = (fc.args.query || "").toString().toLowerCase();
+            const results = mockPatients.filter(p => {
+              const fullName = `${p.firstName || ""} ${p.lastName || ""}`.toLowerCase();
+              return fullName.includes(query) || 
+                     (p.id || "").toLowerCase().includes(query) || 
+                     (p.mrn || "").toLowerCase().includes(query) ||
+                     (p.phone || "").includes(query);
+            }).map(p => getEnrichedPatient(p));
+            functionResult = { results };
+
+          } else if (fc.name === "getDoctorSchedules") {
+            functionResult = { schedules: mockSettings.doctorSchedules || defaultSettings.doctorSchedules };
+
+          } else if (fc.name === "getAvailableSlots") {
+            const provider = fc.args.provider;
+            const date = fc.args.date;
+            const slots = getSlotsForDoctor(provider.toString(), date.toString());
+            functionResult = { date, provider, availableSlots: slots };
+
+          } else if (fc.name === "scheduleAppointment") {
+            const { patientId, date, time, type, provider } = fc.args;
+            const patientMatch = mockPatients.find(p => p.id === patientId || p.patientId === patientId);
+            const ep = patientMatch ? getEnrichedPatient(patientMatch) : null;
+            
+            const newApt = {
+              id: `APT-${Math.floor(Math.random() * 10000)}`,
+              patientId: patientMatch ? patientMatch.id : patientId,
+              patientName: ep ? ep.patientName : "Paciente Desconocido",
+              phone: ep ? ep.phone : "",
+              date: date.toString(),
+              time: time.toString(),
+              provider: provider.toString(),
+              type: type ? type.toString() : "FOLLOWUP",
+              status: "Scheduled",
+              modality: "In-Person",
+              remindersSent: 0
+            };
+            mockAppointments.unshift(newApt);
+            functionResult = { success: true, appointment: newApt };
+          }
+
+          toolResponseParts.push({
+            functionResponse: {
+              name: fc.name,
+              id: fc.id, // Include the original function call ID for correlation
+              response: functionResult
+            }
+          });
+        }
+
+        contents.push({ role: "user", parts: toolResponseParts });
+
+        response = await ai.models.generateContent({
+          model: "gemini-3.5-flash",
+          contents,
+          config: {
+            systemInstruction: "Eres un Asistente Conversacional Inteligente para la asignación de citas médicas de trasplante renal. Tu usuario es la Enfermera de Postrasplante. Responde de manera concisa y clara en español. Tu objetivo es agendar las citas ayudándole a buscar pacientes, consultar agendas, proponer horas disponibles reales para cada doctor y registrar la cita. Cuando llames a findPatient y devuelvas resultados, facilítale los IDs de los pacientes para continuar el proceso. Si se registra la cita de manera exitosa, resume los detalles de la confirmación (Nombre del paciente, médico, fecha, hora).",
+            tools,
+          }
+        });
+      }
+
+      res.json({ text: response.text });
+    } catch (error: any) {
+      console.error("AI chat error:", error);
+      res.status(500).json({ error: error.message || "Error procesando el asistente virtual." });
+    }
+  });
+
   app.get("/api/waitlist", (req, res) => {
     const listWithAlerts = mockWaitlist.map(cand => {
       const patient = mockPatients.find(p => p.id === cand.patientId || p.patientId === cand.patientId);
@@ -1038,6 +1345,10 @@ async function startServer() {
     // Filter active waitlist candidates
     const activeCandidatesList = candidates.filter(c => c.status === 'Activo' || c.status === 'Active');
     const inactiveCandidatesList = candidates.filter(c => c.status === 'Inactivo' || c.status === 'Inactive');
+    const studyCandidatesList = candidates.filter(c => {
+      const statusStr = (c.status || '').toLowerCase();
+      return statusStr === 'evaluación' || statusStr === 'evaluation' || statusStr === 'en estudio' || statusStr === 'estudio';
+    });
 
     // Calculate wait times for active candidates
     const waitTimes = activeCandidatesList
@@ -1068,6 +1379,7 @@ async function startServer() {
     res.json({
       activeCandidates: activeCandidatesList.length,
       inactiveCandidates: inactiveCandidatesList.length,
+      studyCandidates: studyCandidatesList.length,
       medianWaitTimeDays,
       highlySensitizedRate,
       readinessRate
@@ -1205,6 +1517,39 @@ async function startServer() {
           mockPatientProfiles[id].demographics = { ...mockPatientProfiles[id].demographics, phone: data.phone };
         }
       } else if (section === "clinical") {
+        if (data.transplantStatus) {
+          mainPatient.transplantStatus = data.transplantStatus;
+          // Synchronize waitlist data
+          let mappedStatus = "Evaluación";
+          if (data.transplantStatus === "ACTIVE_WAITLIST" || data.transplantStatus === "WAITLIST_ACTIVE") {
+            mappedStatus = "Activo";
+          } else if (data.transplantStatus === "PRE_TRANSPLANT_EVALUATION") {
+            mappedStatus = "Evaluación";
+          } else if (data.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || data.transplantStatus === "INACTIVE_WAITLIST") {
+            mappedStatus = "Inactivo";
+          } else if (data.transplantStatus === "POST_TRANSPLANT_CHRONIC" || data.transplantStatus === "POST_TRANSPLANT_EARLY" || data.transplantStatus === "TRANSPLANT_ADMISSION") {
+            mappedStatus = "Trasplantado";
+          }
+
+          const cand = mockWaitlist.find(w => w.patientId === id || w.patientId === mainPatient.patientId);
+          if (cand) {
+            cand.status = mappedStatus;
+          } else {
+            // Create corresponding waitlist item so they appear in waitlist
+            mockWaitlist.push({
+              id: `W${Math.floor(Math.random() * 10000)}`,
+              patientId: mainPatient.id,
+              patientName: mainPatient.patientName,
+              status: mappedStatus,
+              bloodType: mainPatient.bloodType || "O+",
+              cpra: mainPatient.cpra || 0,
+              waitTimeDays: 0,
+              insurer: mainPatient.insurer || "EPS Sura",
+              regional: mainPatient.regional || "Antioquia",
+              entryDate: mainPatient.entryDate || new Date().toISOString().split('T')[0]
+            });
+          }
+        }
         if (data.entryDate) mainPatient.entryDate = data.entryDate;
         if (data.regional) mainPatient.regional = data.regional;
         if (data.insurer) mainPatient.insurer = data.insurer;
@@ -1608,10 +1953,14 @@ async function startServer() {
   });
 
   app.get("/api/dashboard/stats", (req, res) => {
-    const waitlistPhases = ["PRE_TRANSPLANT_EVALUATION", "ACTIVE_WAITLIST", "TEMPORARILY_INACTIVE_WAITLIST", "RETRANSPLANT_EVALUATION"];
+    const waitlistPhases = ["PRE_TRANSPLANT_EVALUATION", "ACTIVE_WAITLIST", "TEMPORARILY_INACTIVE_WAITLIST", "RETRANSPLANT_EVALUATION", "WAITLIST_ACTIVE", "INACTIVE_WAITLIST"];
     const txPhases = ["TRANSPLANT_ADMISSION", "POST_TRANSPLANT_EARLY", "POST_TRANSPLANT_CHRONIC"];
 
-    const waitlistCandidates = mockPatients.filter(p => waitlistPhases.includes(p.transplantStatus)).length;
+    const waitlistCandidates = mockPatients.filter(p => waitlistPhases.includes(p.transplantStatus || '')).length;
+    const waitlistActiveCount = mockPatients.filter(p => (p.transplantStatus === "ACTIVE_WAITLIST" || p.transplantStatus === "WAITLIST_ACTIVE")).length;
+    const waitlistInEvaluationCount = mockPatients.filter(p => (p.transplantStatus === "PRE_TRANSPLANT_EVALUATION" || p.transplantStatus === "RETRANSPLANT_EVALUATION")).length;
+    const waitlistInactiveCount = mockPatients.filter(p => (p.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || p.transplantStatus === "INACTIVE_WAITLIST")).length;
+
     const postTxPatients = mockPatients.filter(p => txPhases.includes(p.transplantStatus)).length;
 
     // Calculate critical alerts dynamically
@@ -1678,6 +2027,9 @@ async function startServer() {
 
     res.json({
       waitlistCandidates,
+      waitlistActiveCount,
+      waitlistInEvaluationCount,
+      waitlistInactiveCount,
       postTxPatients,
       criticalAlerts: criticalAlertsCount,
       graftSurvivalRate,
