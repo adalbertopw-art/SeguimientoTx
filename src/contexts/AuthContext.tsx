@@ -132,17 +132,12 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async () => {
     const provider = new GoogleAuthProvider();
     try {
-      await signInWithRedirect(auth, provider);
+      await signInWithPopup(auth, provider);
     } catch (error: any) {
-      console.error("Login failed:", error);
-      // Fallback to popup if redirect fails (e.g. in desktop browsers)
-      if (error?.code !== 'auth/redirect-cancelled-by-user') {
-        try {
-          await signInWithPopup(auth, provider);
-        } catch (popupError) {
-          console.error("Popup login also failed:", popupError);
-        }
+      if (error?.code === 'auth/popup-closed-by-user' || error?.code === 'auth/cancelled-popup-request') {
+        return;
       }
+      console.error("Login failed:", error);
     }
   };
 
