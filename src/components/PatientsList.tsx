@@ -1,7 +1,7 @@
 import { useState, useEffect, FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Plus, Search, Filter, Upload, FileSpreadsheet, Loader2, FileDown, Sparkles } from "lucide-react";
+import { Plus, Search, Filter, Upload, FileSpreadsheet, Loader2, FileDown, Sparkles, Trash2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -11,22 +11,15 @@ import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, D
 import { Label } from "@/components/ui/label";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 
+import { db } from "@/lib/firebase";
+import { collection, addDoc, serverTimestamp, writeBatch, doc, getDoc, setDoc } from "firebase/firestore";
+
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { initAuth, googleSignIn } from "@/services/auth";
 import { fetchSpreadsheetData, parseSheetToObjects, getSpreadsheetId } from "@/services/sheets";
 import { CSVImporter } from "@/components/CSVImporter";
 import { usePatients } from "@/contexts/PatientContext";
-
-interface Patient {
-  id: string;
-  mrn: string;
-  firstName: string;
-  lastName: string;
-  bloodType: string;
-  transplantStatus: string;
-  dialysisStatus: boolean;
-  phone: string;
-}
+import { Patient } from "@/types";
 
 export function PatientsList() {
   const { t } = useTranslation();
@@ -48,13 +41,33 @@ export function PatientsList() {
   const [successMsg, setSuccessMsg] = useState("");
   const [newPatientStatus, setNewPatientStatus] = useState("Evaluación");
   const [newPatientTransplantDate, setNewPatientTransplantDate] = useState("");
+  const [regPhones, setRegPhones] = useState<string[]>([""]);
+  const [calculatedAge, setCalculatedAge] = useState<number | string>("");
+
+  const calculateAgeFromDob = (dobString: string) => {
+    if (!dobString) return "";
+    try {
+      const birthDate = new Date(dobString);
+      if (isNaN(birthDate.getTime())) return "";
+      const today = new Date();
+      let age = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        age--;
+      }
+      return age;
+    } catch (e) {
+      return "";
+    }
+  };
 
   const fetchPatients = () => {
     // Rely on globalPatients and apply filtering locally
     let filtered = globalPatients || [];
-    if (cohort === 'waitlist') {
-      const waitlistPhases = ["PRE_TRANSPLANT_EVALUATION", "ACTIVE_WAITLIST", "TEMPORARILY_INACTIVE_WAITLIST", "RETRANSPLANT_EVALUATION"];
-      filtered = filtered.filter(p => waitlistPhases.includes(p.transplantStatus || ''));
+    if (cohort === 'eval') {
+      filtered = filtered.filter(p => p.transplantStatus === "PRE_TRANSPLANT_EVALUATION");
+    } else if (cohort === 'active-waitlist') {
+      filtered = filtered.filter(p => p.transplantStatus === "WAITLIST_ACTIVE" || p.transplantStatus === "ACTIVE_WAITLIST");
     } else if (cohort === 'post-transplant') {
       const txPhases = ["TRANSPLANT_ADMISSION", "POST_TRANSPLANT_EARLY", "POST_TRANSPLANT_CHRONIC"];
       filtered = filtered.filter(p => txPhases.includes(p.transplantStatus || ''));
@@ -65,6 +78,7 @@ export function PatientsList() {
       filtered = filtered.filter(p => 
         (p.patientName && p.patientName.toLowerCase().includes(query)) ||
         (p.mrn && p.mrn.toLowerCase().includes(query)) ||
+        (p.id && String(p.id).toLowerCase().includes(query)) ||
         (p.patientId && p.patientId.toLowerCase().includes(query))
       );
     }
@@ -103,8 +117,7 @@ export function PatientsList() {
 
       // Map spreadsheet objects to patient model using clinical headers
       const importedPatients = objects.filter(obj => obj['NOMBRES Y APELLIDOS']).map((obj, idx) => ({
-        id: `PX-SHEETS-${idx}-${Date.now()}`,
-        patientId: obj['DOCUMENTO'] || obj['Documento'] || `IMP-${idx}`,
+        patientId: obj['DOCUMENTO'] || obj['Documento'] || `IMP-${idx}-${Date.now()}`,
         patientName: obj['NOMBRES Y APELLIDOS'] || 'Paciente Importado',
         mrn: obj['DOCUMENTO'] || obj['Documento'] || `IMP-${idx}`,
         firstName: (obj['NOMBRES Y APELLIDOS'] || 'Paciente').split(' ')[0],
@@ -122,11 +135,17 @@ export function PatientsList() {
         }
       }));
 
-      await fetch("/api/patients/bulk", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ patients: importedPatients })
+      const batch = writeBatch(db);
+      importedPatients.forEach(p => {
+        const pRef = doc(collection(db, "patients"));
+        batch.set(pRef, {
+          ...p,
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        });
       });
+      
+      await batch.commit();
 
       refreshPatients();
       alert(`${t('waitlist.import_success')}: ${importedPatients.length} pacientes sincronizados en servidor.`);
@@ -140,6 +159,7 @@ export function PatientsList() {
   };
 
   const getStatusColor = (status: string) => {
+    if (!status) return "bg-gray-100 text-gray-800 border-gray-200";
     if (status.includes("POST_TRANSPLANT") || status === "Transplanted" || status === "Trasplantado") return "bg-green-100 text-green-800 border-green-200";
     if (status.includes("WAITLIST") || status === "Waitlist" || status === "Lista de Espera") return "bg-blue-100 text-blue-800 border-blue-200";
     if (status.includes("EVALUATION") || status === "Evaluation" || status === "Evaluación") return "bg-amber-100 text-amber-800 border-amber-200";
@@ -152,32 +172,50 @@ export function PatientsList() {
     setIsSubmitting(true);
     try {
       const formData = new FormData(e.target as HTMLFormElement);
-      // Wait, doc_num is an Input, doc_type is Select. Select requires name prop. Let's get by id if we can, but let's assume they are added directly.
       const firstName = formData.get("firstName") as string;
       const lastName = formData.get("lastName") as string;
-      const phone = formData.get("phone") as string;
       const dob = formData.get("dob") as string;
+      const dialysis = formData.get("dialysis") as string;
+      const docNum = formData.get("patientId") as string;
       
-      // Select might not be in formData if it lacks a `name`
-      const docNumEl = document.getElementById("doc_num") as HTMLInputElement;
-      const docNum = docNumEl?.value || `${Math.floor(Math.random() * 1000)}`;
+      const phones = regPhones.filter(p => p.trim() !== "");
+      const primaryPhone = phones[0] || "";
 
-      const res = await fetch("/api/patients", { 
+      const status = newPatientStatus === "Trasplantado" ? "POST_TRANSPLANT_EARLY" : (newPatientStatus === "Activo" ? "ACTIVE_WAITLIST" : "PRE_TRANSPLANT_EVALUATION");
+      
+      // Clinical Rule: Post-transplant = N/A. Evaluation/Waitlist = Activo or Nefroproteccion.
+      let effectiveDialysis = dialysis;
+      if (newPatientStatus === "Trasplantado") {
+        effectiveDialysis = "No aplica";
+      }
+
+      const resp = await fetch("/api/patients", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           firstName,
           lastName,
-          patientName: `${lastName}, ${firstName}`,
-          phone,
+          phone: primaryPhone,
+          phones,
           dob,
+          id: docNum,
           patientId: docNum,
           status: newPatientStatus,
-          transplantDate: newPatientStatus === "Trasplantado" ? newPatientTransplantDate : undefined
+          transplantStatus: status,
+          transplantDate: newPatientStatus === "Trasplantado" ? newPatientTransplantDate : null,
+          dialysis: effectiveDialysis,
+          dialysisStatus: effectiveDialysis === "Activo",
+          age: calculatedAge
         })
       });
-      const data = await res.json();
-      setSuccessMsg(data.message);
+
+      if (!resp.ok) {
+        if (resp.status === 409) {
+          throw new Error("Ya existe un paciente registrado con ese documento.");
+        }
+        throw new Error("Failed to register patient");
+      }      
+      setSuccessMsg(t('patients.register_success'));
       
       setTimeout(() => {
         setIsSubmitting(false);
@@ -197,18 +235,12 @@ export function PatientsList() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      const res = await fetch("/api/patients/bulk", { method: "POST" });
-      const data = await res.json();
-      setSuccessMsg(data.message);
-      
-      setTimeout(() => {
-        setIsSubmitting(false);
-        setBulkUploadOpen(false);
-        refreshPatients();
-        setTimeout(() => setSuccessMsg(""), 3000);
-      }, 800);
+      // Simulate bulk update for demonstration or just alert
+      alert("Simulación de carga masiva finalizada. Use la importación de Sheets o CSV para datos reales.");
+      setBulkUploadOpen(false);
     } catch (err) {
       console.error(err);
+    } finally {
       setIsSubmitting(false);
     }
   };
@@ -228,18 +260,46 @@ export function PatientsList() {
           <h2 className="text-2xl font-bold tracking-tight">{t('patients.title')}</h2>
           <p className="text-muted-foreground">{t('patients.desc')}</p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex flex-wrap items-center gap-2">
           <Button 
              variant="outline" 
-             className="flex items-center gap-2"
+             className="flex items-center gap-2 text-xs"
              onClick={() => setCsvOpen(true)}
           >
              <FileSpreadsheet className="h-4 w-4" />
              {t('evaluation.import_csv')}
           </Button>
+          <Button
+            variant="outline"
+            className="flex items-center gap-2 text-xs"
+            onClick={() => {
+              const headers = ["ID", "Documento", "Nombre", "Estado", "Tipo Diálisis", "Última Consulta", "Próxima Cita", "Tipo Sangre", "Teléfono"];
+              const rows = patients.map(p => [
+                p.id,
+                p.patientId,
+                `"${p.lastName}, ${p.firstName}"`,
+                p.transplantStatus,
+                p.dialysis,
+                p.lastConsultDate,
+                p.nextConsultDate,
+                p.bloodType,
+                p.phone
+              ]);
+              const csvContent = [headers, ...rows].map(row => row.join(",")).join("\n");
+              const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.setAttribute("href", url);
+              link.setAttribute("download", `pacientes_${new Date().toISOString().split('T')[0]}.csv`);
+              link.click();
+            }}
+          >
+            <FileDown className="h-4 w-4" />
+            CSV
+          </Button>
           <Button 
             variant={needsAuth ? "default" : "outline"} 
-            className="flex items-center gap-2"
+            className="flex items-center gap-2 text-xs"
             onClick={handleSheetsImport}
             disabled={isImporting}
           >
@@ -249,7 +309,7 @@ export function PatientsList() {
           <Dialog open={bulkUploadOpen} onOpenChange={setBulkUploadOpen}>
             <DialogTrigger
               render={
-                <Button variant="outline" className="flex items-center gap-2">
+                <Button variant="outline" className="flex items-center gap-2 text-xs">
                   <Upload className="h-4 w-4" />
                   {t('patients.bulk_import')}
                 </Button>
@@ -349,7 +409,7 @@ export function PatientsList() {
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="doc_num" className="text-xs font-semibold">{t('patients.doc_num')}</Label>
-                      <Input id="doc_num" className="h-9" placeholder="123456789" required />
+                      <Input name="patientId" id="doc_num" className="h-9" placeholder="123456789" required />
                     </div>
                   </div>
                   <div className="grid grid-cols-2 gap-4">
@@ -365,12 +425,92 @@ export function PatientsList() {
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
                       <Label htmlFor="dob" className="text-xs font-semibold">{t('patients.dob')}</Label>
-                      <Input name="dob" id="dob" type="date" className="h-9" required />
+                      <Input 
+                        name="dob" 
+                        id="dob" 
+                        type="date" 
+                        className="h-9" 
+                        required 
+                        onChange={(e) => {
+                          const age = calculateAgeFromDob(e.target.value);
+                          setCalculatedAge(age);
+                        }}
+                      />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="phone" className="text-xs font-semibold">{t('patients.phone_primary')}</Label>
-                      <Input name="phone" id="phone" type="tel" className="h-9" placeholder="+57 300 000 0000" required />
+                      <Label htmlFor="age" className="text-xs font-semibold">{t('patients.age')}</Label>
+                      <Input 
+                        name="age" 
+                        id="age" 
+                        type="number" 
+                        className="h-9 bg-slate-50 cursor-not-allowed font-bold" 
+                        value={calculatedAge}
+                        readOnly
+                      />
                     </div>
+                  </div>
+
+                  <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs font-semibold">{t('patients.phones') || "Teléfonos"}</Label>
+                        <Button 
+                          type="button" 
+                          variant="ghost" 
+                          size="sm" 
+                          className="h-6 w-6 p-0 text-primary"
+                          onClick={() => setRegPhones([...regPhones, ""])}
+                        >
+                          <Plus className="h-3 w-3" />
+                        </Button>
+                      </div>
+                      <div className="space-y-2 max-h-[120px] overflow-y-auto pr-1">
+                        {regPhones.map((phone, idx) => (
+                          <div key={idx} className="flex gap-2">
+                            <Input 
+                              type="tel" 
+                              className="h-8 text-xs" 
+                              placeholder={idx === 0 ? "+57 300 000 0000" : "Otro número"} 
+                              value={phone}
+                              onChange={(e) => {
+                                const newPhones = [...regPhones];
+                                newPhones[idx] = e.target.value;
+                                setRegPhones(newPhones);
+                              }}
+                              required={idx === 0}
+                            />
+                            {idx > 0 && (
+                              <Button 
+                                type="button" 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-8 w-8 p-0 text-destructive"
+                                onClick={() => setRegPhones(regPhones.filter((_, i) => i !== idx))}
+                              >
+                                <Trash2 className="h-3 w-3" />
+                              </Button>
+                            )}
+                          </div>
+                        ))}
+                      </div>
+                    </div>
+
+                  <div className="space-y-2 bg-slate-50 p-3 rounded-lg border border-slate-100">
+                    <Label className="text-xs font-bold uppercase tracking-wider">{t('patients.dialysis')}</Label>
+                    <Select name="dialysis" defaultValue={newPatientStatus === "Trasplantado" ? "No aplica" : "Activo"} disabled={newPatientStatus === "Trasplantado"}>
+                      <SelectTrigger className="bg-white h-9">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        {newPatientStatus === "Trasplantado" ? (
+                          <SelectItem value="No aplica">{t('appointments.dialysis_na')}</SelectItem>
+                        ) : (
+                          <>
+                            <SelectItem value="Activo">{t('appointments.dialysis_active')}</SelectItem>
+                            <SelectItem value="Nefroprotección">{t('appointments.dialysis_nephroprotection')}</SelectItem>
+                          </>
+                        )}
+                      </SelectContent>
+                    </Select>
                   </div>
                 </div>
                 <DialogFooter className="p-6 border-t bg-muted/20">
@@ -387,27 +527,28 @@ export function PatientsList() {
 
       <Card>
         <CardContent className="p-4">
-          <div className="flex items-center justify-between gap-4 mb-4">
-            <div className="flex items-center gap-4 flex-1">
-              <div className="relative flex-1 max-w-md">
+          <div className="flex flex-wrap items-center justify-between gap-4 mb-4">
+            <div className="flex flex-wrap items-center gap-4 flex-1">
+              <div className="relative flex-1 min-w-[200px] max-w-md">
                 <Search className="absolute left-2.5 top-2.5 h-4 w-4 text-muted-foreground" />
                 <Input
                   type="search"
-                  placeholder={t('patients.search')}
+                  placeholder={t('patients.search_placeholder') || "Buscar por documento o nombre..."}
                   className="pl-8"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
                 />
               </div>
-              <Tabs value={cohort} onValueChange={setCohort} className="w-[400px]">
-                <TabsList>
-                  <TabsTrigger value="all">{t('patients.all_patients')}</TabsTrigger>
-                  <TabsTrigger value="waitlist">{t('patients.waitlist_eval')}</TabsTrigger>
-                  <TabsTrigger value="post-transplant">{t('patients.post_transplant')}</TabsTrigger>
+              <Tabs value={cohort} onValueChange={setCohort} className="flex-1 w-full lg:min-w-[500px]">
+                <TabsList className="grid w-full grid-cols-2 md:grid-cols-4 h-auto p-1 gap-1">
+                  <TabsTrigger value="all" className="text-xs text-balance h-auto py-1.5">{t('patients.all_patients')}</TabsTrigger>
+                  <TabsTrigger value="eval" className="text-xs text-balance h-auto py-1.5">{t('waitlist.evaluation')}</TabsTrigger>
+                  <TabsTrigger value="active-waitlist" className="text-xs text-balance h-auto py-1.5">{t('appointments.active_waitlist_filter')}</TabsTrigger>
+                  <TabsTrigger value="post-transplant" className="text-xs text-balance h-auto py-1.5">{t('patients.status_values.POST_TRANSPLANT')}</TabsTrigger>
                 </TabsList>
               </Tabs>
             </div>
-            <Button variant="outline" className="flex items-center gap-2">
+            <Button variant="outline" className="flex items-center gap-2 whitespace-nowrap">
               <Filter className="h-4 w-4" />
               {t('common.filters')}
             </Button>
@@ -416,39 +557,66 @@ export function PatientsList() {
           <div className="rounded-md border">
             <Table>
               <TableHeader>
-                <TableRow>
-                  <TableHead>{t('patients.mrn')}</TableHead>
-                  <TableHead>{t('patients.name')}</TableHead>
-                  <TableHead>{t('patients.status')}</TableHead>
-                  <TableHead>{t('patients.dialysis')}</TableHead>
-                  <TableHead>{t('patients.blood_type')}</TableHead>
-                  <TableHead>{t('patients.contact')}</TableHead>
-                  <TableHead className="text-right">{t('common.actions')}</TableHead>
+                <TableRow className="bg-muted/50 hover:bg-muted/50">
+                  <TableHead className="w-[12%] text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.document')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.name')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.status')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.dialysis')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.last_consult_date')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.next_consult_date')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.blood_type')}</TableHead>
+                  <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('patients.contact')}</TableHead>
+                  <TableHead className="text-right text-xs font-semibold text-muted-foreground tracking-wide">{t('common.actions')}</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {patients.map((patient) => (
+        {patients.map((patient) => (
                   <TableRow key={patient.id}>
-                    <TableCell className="font-medium text-muted-foreground">{patient.mrn}</TableCell>
-                    <TableCell className="font-medium">{patient.lastName}, {patient.firstName}</TableCell>
+                    <TableCell className="font-mono text-xs text-muted-foreground max-w-[120px] truncate" title={patient.patientId || patient.id}>
+                      {patient.patientId || patient.id}
+                    </TableCell>
+                    <TableCell className="font-medium text-sm">
+                      <Link to={`/patients/${patient.id}`} className="hover:underline text-primary">
+                        {patient.lastName}, {patient.firstName}
+                      </Link>
+                    </TableCell>
                     <TableCell>
                       <Badge variant="outline" className={getStatusColor(patient.transplantStatus)}>
                         {t(`patients.status_values.${patient.transplantStatus}`, patient.transplantStatus)}
                       </Badge>
                     </TableCell>
                     <TableCell>
-                      {patient.dialysisStatus ? (
-                        <Badge variant="secondary">{t('common.active')}</Badge>
+                      {patient.dialysis === "Activo" ? (
+                        <Badge variant="secondary" className="bg-amber-100 text-amber-800 border-amber-200">{t('appointments.dialysis_active')}</Badge>
+                      ) : patient.dialysis === "Nefroprotección" ? (
+                        <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200">{t('appointments.dialysis_nephroprotection')}</Badge>
                       ) : (
-                        <span className="text-muted-foreground text-sm">{t('common.none')}</span>
+                        <span className="text-muted-foreground text-sm">
+                          {patient.dialysis === "No aplica" ? t('appointments.dialysis_na') : (patient.dialysis || t('common.none'))}
+                        </span>
                       )}
+                    </TableCell>
+                    <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
+                      {patient.lastConsultDate || "—"}
+                      {patient.lastConsultTime && <span className="block text-[10px] opacity-70">{patient.lastConsultTime}</span>}
+                    </TableCell>
+                    <TableCell className="text-xs font-medium text-indigo-700 whitespace-nowrap">
+                      {patient.nextConsultDate || "—"}
+                      {patient.nextConsultTime && <span className="block text-[10px] opacity-70">{patient.nextConsultTime}</span>}
                     </TableCell>
                     <TableCell>
                       <span className="font-mono bg-muted px-2 py-1 rounded text-xs">
                         {patient.bloodType}
                       </span>
                     </TableCell>
-                    <TableCell className="text-muted-foreground text-sm">{patient.phone}</TableCell>
+                    <TableCell className="text-muted-foreground text-sm">
+                      <div className="flex flex-col gap-1">
+                        <span className="truncate max-w-[120px]">{patient.phone}</span>
+                        {(patient.phones && patient.phones.length > 1) && (
+                          <span className="text-[10px] text-primary">+{patient.phones.length - 1} más</span>
+                        )}
+                      </div>
+                    </TableCell>
                     <TableCell className="text-right">
                       <Button variant="ghost" size="sm" nativeButton={false} render={<Link to={`/patients/${patient.id}`} />}>
                         {t('patients.profile')}
@@ -473,19 +641,21 @@ export function PatientsList() {
         open={csvOpen} 
         onOpenChange={setCsvOpen} 
         onImport={(data) => {
-           // Mapping from CSV format to Patient interface
-           const mappedPatients = data.map(d => ({
-              id: d.id,
-              mrn: d.patientId,
-              firstName: d.patientName.split(' ')[0],
-              lastName: d.patientName.split(' ').slice(1).join(' ') || 'Imported',
-              transplantStatus: d.status === 'Activo' ? 'WAITLIST_ACTIVE' : 'PRE_TRANSPLANT_EVALUATION',
-              bloodType: d.bloodType,
-              dialysisStatus: !!d.dialysisStart,
-              phone: 'N/A'
-           }));
-           setPatients(prev => [...mappedPatients, ...prev]);
-           alert(`${t('waitlist.import_success')}: ${data.length} pacientes importados.`);
+          // Mapping from CSV format to Patient interface
+          const mappedPatients: Patient[] = data.map(d => ({
+            id: d.id || `CSV-${Math.floor(Math.random() * 10000)}`,
+            patientId: d.patientId || d.id || `PTID-${Math.floor(Math.random() * 89999) + 10000}`,
+            patientName: d.patientName || 'Imported Patient',
+            mrn: d.patientId || d.id || `MRN-${Math.floor(Math.random() * 10000)}`,
+            firstName: d.firstName || d.patientName?.split(', ')[1] || d.patientName?.split(' ')[0] || 'Unknown',
+            lastName: d.lastName || d.patientName?.split(', ')[0] || d.patientName?.split(' ').slice(1).join(' ') || 'Imported',
+            transplantStatus: d.status === 'Activo' ? 'ACTIVE_WAITLIST' : 'PRE_TRANSPLANT_EVALUATION',
+            bloodType: d.bloodType || 'O+',
+            dialysisStatus: !!d.dialysisStart,
+            phone: 'N/A'
+          }));
+          setPatients(prev => [...mappedPatients, ...prev]);
+          alert(`${t('waitlist.import_success')}: ${data.length} pacientes importados.`);
         }}
       />
     </div>

@@ -4,13 +4,21 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
-import { Save, Plus, Trash2, UserPlus, Mail, Edit, Check, X, FileSpreadsheet } from "lucide-react";
+import { Save, Plus, Trash2, UserPlus, Mail, Edit, Check, X, FileSpreadsheet, Loader2, ShieldCheck, MessageSquare } from "lucide-react";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
 import { getSpreadsheetId, setSpreadsheetId } from "@/services/sheets";
+import { db } from "@/lib/firebase";
+import { collection, getDocs, doc, updateDoc, deleteDoc, query, orderBy } from "firebase/firestore";
+import { useAuth } from "@/contexts/AuthContext";
+
+import { Badge } from "@/components/ui/badge";
 
 export function Settings() {
+  const { role: currentUserRole } = useAuth();
+  const isAdminUser = currentUserRole === "ADMIN";
+
   const [sheetId, setSheetIdState] = useState(getSpreadsheetId());
   const [saveSuccess, setSaveSuccess] = useState(false);
 
@@ -22,10 +30,10 @@ export function Settings() {
   const formatRole = (role: string) => {
     switch (role) {
       case "ADMIN": return "Administrador";
-      case "DOCTOR": return "Nefrólogo";
-      case "NURSE": return "Enfermería General";
+      case "NEPHROLOGIST": return "Nefrólogo";
       case "NURSE_PRE": return "Enfermera Pre-Trasplante";
       case "NURSE_POST": return "Enfermera Post-Trasplante";
+      case "NURSE_AUX": return "Auxiliar de Enfermería";
       default: return role;
     }
   };
@@ -33,38 +41,99 @@ export function Settings() {
   const [config, setConfig] = useState<any>({
     reminders: {
       emailContacts: [],
-      autoSend: false
+      autoSend: false,
+      whatsapp: {
+        enabled: false,
+        phoneNumberId: "",
+        apiToken: "",
+        templateName: "",
+        autoSendReminders: false
+      }
     },
     nephrologists: ["Dr. Peña", "Dra. Parra", "Dr. Gelvez"],
     users: []
   });
   
   const [loading, setLoading] = useState(true);
+  const [firestoreUsers, setFirestoreUsers] = useState<any[]>([]);
+  const [usersLoading, setUsersLoading] = useState(true);
   
   // Modals / forms state
   const [newEmail, setNewEmail] = useState("");
   const [newDoc, setNewDoc] = useState("");
   
-  const [newUser, setNewUser] = useState({ name: "", email: "", role: "ADMIN" });
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
-  const [editForm, setEditForm] = useState({ name: "", email: "", role: "ADMIN" });
+  const [editForm, setEditForm] = useState({ displayName: "", email: "", role: "NURSE_PRE" });
+
+  const [preAuthorizedUsers, setPreAuthorizedUsers] = useState<any[]>([]);
+  const [preAuthLoading, setPreAuthLoading] = useState(true);
+  const [newPreAuth, setNewPreAuth] = useState({ email: "", role: "NURSE_PRE" });
 
   useEffect(() => {
-    fetch("/api/settings")
-      .then(res => res.json())
-      .then(data => {
-        setConfig(data);
-        setLoading(false);
+    fetchSettings();
+    if (isAdminUser) {
+      fetchFirestoreUsers();
+      fetchPreAuthorizedUsers();
+    }
+  }, [isAdminUser]);
+
+  const fetchSettings = async () => {
+    try {
+      const res = await fetch("/api/settings");
+      const data = await res.json();
+      setConfig(data);
+      setLoading(false);
+    } catch (error) {
+      console.error("Error fetching settings:", error);
+      setLoading(false);
+    }
+  };
+
+  const fetchPreAuthorizedUsers = async () => {
+    setPreAuthLoading(true);
+    try {
+      const q = query(collection(db, "pre_authorized_users"));
+      const querySnapshot = await getDocs(q);
+      const preAuth: any[] = [];
+      querySnapshot.forEach((doc) => {
+        preAuth.push({ id: doc.id, ...doc.data() });
       });
-  }, []);
+      setPreAuthorizedUsers(preAuth);
+    } catch (error) {
+      console.error("Error fetching pre-authorized users:", error);
+    } finally {
+      setPreAuthLoading(false);
+    }
+  };
+
+  const fetchFirestoreUsers = async () => {
+    setUsersLoading(true);
+    try {
+      const q = query(collection(db, "users"), orderBy("createdAt", "desc"));
+      const querySnapshot = await getDocs(q);
+      const users: any[] = [];
+      querySnapshot.forEach((doc) => {
+        users.push({ id: doc.id, ...doc.data() });
+      });
+      setFirestoreUsers(users);
+    } catch (error) {
+      console.error("Error fetching users from firestore:", error);
+    } finally {
+      setUsersLoading(false);
+    }
+  };
 
   const saveConfig = async (newConfig: any) => {
     setConfig(newConfig);
-    await fetch("/api/settings", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(newConfig)
-    });
+    try {
+      await fetch("/api/settings", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newConfig)
+      });
+    } catch (error) {
+      console.error("Error saving settings:", error);
+    }
   };
 
   const addEmail = () => {
@@ -100,45 +169,81 @@ export function Settings() {
     }
   };
 
-  const removeDoc = (doc: string) => {
+  const removeDoc = (docName: string) => {
     saveConfig({
       ...config,
-      nephrologists: config.nephrologists.filter((d: string) => d !== doc)
+      nephrologists: config.nephrologists.filter((d: string) => d !== docName)
     });
   };
   
-  const addUser = () => {
-    if (newUser.name && newUser.email) {
-      saveConfig({
-        ...config,
-        users: [...(config.users || []), { ...newUser, id: Date.now().toString() }]
-      });
-      setNewUser({ name: "", email: "", role: "ADMIN" });
+  const removeFirestoreUser = async (id: string) => {
+    if (!window.confirm("¿Estás seguro de que deseas eliminar el acceso de este usuario?")) return;
+    try {
+      await deleteDoc(doc(db, "users", id));
+      setFirestoreUsers(prev => prev.filter(u => u.id !== id));
+    } catch (error) {
+      console.error("Error removing user:", error);
+      alert("Error al eliminar el usuario. Es posible que no tengas permisos suficientes.");
     }
   };
-  
-  const removeUser = (id: string) => {
-    saveConfig({
-      ...config,
-      users: (config.users || []).filter((u: any) => u.id !== id)
-    });
-    if (editingUserId === id) {
-      setEditingUserId(null);
+
+  const addPreAuth = async () => {
+    if (!newPreAuth.email || !newPreAuth.role) return;
+    try {
+      const emailLower = newPreAuth.email.toLowerCase();
+      const docRef = doc(db, "pre_authorized_users", emailLower);
+      await updateDoc(docRef, {
+        email: emailLower,
+        role: newPreAuth.role,
+        createdAt: new Date().toISOString()
+      }).catch(async (err) => {
+        // If doc doesn't exist, set it
+        const { setDoc } = await import("firebase/firestore");
+        await setDoc(docRef, {
+          email: emailLower,
+          role: newPreAuth.role,
+          createdAt: new Date().toISOString()
+        });
+      });
+      
+      fetchPreAuthorizedUsers();
+      setNewPreAuth({ email: "", role: "NURSE_PRE" });
+    } catch (error) {
+      console.error("Error adding pre-authorization:", error);
+    }
+  };
+
+  const removePreAuth = async (email: string) => {
+    if (!window.confirm("¿Eliminar autorización para " + email + "?")) return;
+    try {
+      await deleteDoc(doc(db, "pre_authorized_users", email.toLowerCase()));
+      setPreAuthorizedUsers(prev => prev.filter(u => u.id !== email));
+    } catch (error) {
+      console.error("Error removing pre-authorization:", error);
     }
   };
 
   const startEditUser = (user: any) => {
     setEditingUserId(user.id);
-    setEditForm({ name: user.name, email: user.email, role: user.role });
+    setEditForm({ 
+      displayName: user.displayName || "", 
+      email: user.email || "", 
+      role: user.role || "NURSE_PRE" 
+    });
   };
 
-  const saveUserEdit = (id: string) => {
-    if (editForm.name && editForm.email) {
-      saveConfig({
-        ...config,
-        users: (config.users || []).map((u: any) => u.id === id ? { ...u, ...editForm } : u)
+  const saveUserEdit = async (id: string) => {
+    try {
+      const userRef = doc(db, "users", id);
+      await updateDoc(userRef, {
+        role: editForm.role
       });
+      
+      setFirestoreUsers(prev => prev.map(u => u.id === id ? { ...u, role: editForm.role } : u));
       setEditingUserId(null);
+    } catch (error) {
+      console.error("Error updating user role:", error);
+      alert("Error al actualizar el rol del usuario.");
     }
   };
 
@@ -154,6 +259,7 @@ export function Settings() {
       <Tabs defaultValue="notifications" className="w-full">
         <TabsList>
           <TabsTrigger value="notifications">Recordatorios y Notificaciones</TabsTrigger>
+          <TabsTrigger value="whatsapp">WhatsApp Cloud API</TabsTrigger>
           <TabsTrigger value="doctors">Nefrólogos y Personal</TabsTrigger>
           <TabsTrigger value="users">Gestión de Usuarios</TabsTrigger>
         </TabsList>
@@ -267,6 +373,80 @@ export function Settings() {
           </Card>
         </TabsContent>
 
+        <TabsContent value="whatsapp" className="space-y-4">
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2">
+                <MessageSquare className="h-5 w-5 text-emerald-500" />
+                WhatsApp Cloud API
+              </CardTitle>
+              <CardDescription>
+                Configura la integración oficial de Meta para enviar recordatorios automáticos de citas directamente al teléfono del paciente.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="flex items-center space-x-2 pb-4 border-b">
+                <Switch 
+                  id="wa-enabled" 
+                  checked={config.reminders?.whatsapp?.enabled}
+                  onCheckedChange={(c) => saveConfig({...config, reminders: {...config.reminders, whatsapp: {...config.reminders.whatsapp, enabled: c}}})}
+                />
+                <Label htmlFor="wa-enabled" className="font-bold">Activar Integración WhatsApp</Label>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-6 pt-2">
+                <div className="space-y-2">
+                  <Label>ID de Teléfono (v18.0+)</Label>
+                  <Input 
+                    value={config.reminders?.whatsapp?.phoneNumberId || ""} 
+                    onChange={e => saveConfig({...config, reminders: {...config.reminders, whatsapp: {...config.reminders.whatsapp, phoneNumberId: e.target.value}}})}
+                    placeholder="Ej: 1093847293847" 
+                  />
+                  <p className="text-[10px] text-muted-foreground">Obtenido desde el panel de desarrolladores de Meta.</p>
+                </div>
+                <div className="space-y-2">
+                  <Label>System User Access Token</Label>
+                  <Input 
+                    type="password"
+                    value={config.reminders?.whatsapp?.apiToken || ""} 
+                    onChange={e => saveConfig({...config, reminders: {...config.reminders, whatsapp: {...config.reminders.whatsapp, apiToken: e.target.value}}})}
+                    placeholder="EAAB..." 
+                  />
+                  <p className="text-[10px] text-muted-foreground">Token de sistema con permisos whatsapp_business_messaging.</p>
+                </div>
+                <div className="space-y-2 md:col-span-2">
+                  <div className="flex items-center justify-between mb-1">
+                    <Label>Nombre de la Plantilla (Template Name)</Label>
+                    <Badge variant="outline" className="bg-emerald-50 text-emerald-700 border-emerald-200">Recomendado</Badge>
+                  </div>
+                  <div className="flex gap-2">
+                    <Input 
+                      value={config.reminders?.whatsapp?.templateName || ""} 
+                      onChange={e => saveConfig({...config, reminders: {...config.reminders, whatsapp: {...config.reminders.whatsapp, templateName: e.target.value}}})}
+                      placeholder="recordatorio_cita_v2" 
+                    />
+                    <Button variant="outline" className="shrink-0">
+                      <MessageSquare className="h-4 w-4 mr-2" /> Probar
+                    </Button>
+                  </div>
+                  <p className="text-[10px] text-muted-foreground mt-2 bg-slate-50 p-2 rounded border border-dashed">
+                    <strong>Estructura variable sugerida:</strong><br />
+                    Hola {'{{1}}'}, te recordamos tu cita el día {'{{2}}'} a las {'{{3}}'}. Por favor confirma tu asistencia.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center space-x-2 pt-4 border-t">
+                <Switch 
+                  id="wa-auto" 
+                  checked={config.reminders?.whatsapp?.autoSendReminders}
+                  onCheckedChange={(c) => saveConfig({...config, reminders: {...config.reminders, whatsapp: {...config.reminders.whatsapp, autoSendReminders: c}}})}
+                />
+                <Label htmlFor="wa-auto">Enviar recordatorios 24h antes de cada cita automáticamente</Label>
+              </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
         <TabsContent value="doctors" className="space-y-4">
           <Card>
             <CardHeader>
@@ -314,37 +494,159 @@ export function Settings() {
         <TabsContent value="users" className="space-y-4">
           <Card>
             <CardHeader>
-              <CardTitle>Gestión de Accesos a la Plataforma</CardTitle>
+              <CardTitle className="flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5 text-indigo-600" />
+                Gestión de Accesos a la Plataforma (RBAC)
+              </CardTitle>
               <CardDescription>
-                Crea usuarios para que los profesionales puedan registrar y editar la información clínica.
+                Administra los perfiles y permisos de los profesionales registrados. Los usuarios se crean automáticamente al iniciar sesión con Google por primera vez.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-6">
               
-              <div className="grid gap-4 md:grid-cols-4 p-4 border rounded-md bg-muted/20">
+              {!isAdminUser ? (
+                <div className="p-8 text-center bg-slate-50 border rounded-lg">
+                  <p className="text-slate-500 italic">No tienes permisos de administrador para gestionar usuarios.</p>
+                </div>
+              ) : usersLoading ? (
+                <div className="p-12 text-center">
+                  <Loader2 className="h-8 w-8 animate-spin mx-auto text-indigo-500 mb-2" />
+                  <p className="text-sm text-slate-500 font-medium">Cargando base de usuarios...</p>
+                </div>
+              ) : (
+                <div className="rounded-md border">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Profesional</TableHead>
+                        <TableHead>Correo Institucional</TableHead>
+                        <TableHead>Rol Asignado</TableHead>
+                        <TableHead className="text-right">Acciones</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {firestoreUsers.map((user: any) => (
+                        <TableRow key={user.id}>
+                          {editingUserId === user.id ? (
+                            <>
+                              <TableCell>
+                                <div className="flex items-center gap-2">
+                                  <div className="h-6 w-6 rounded-full bg-slate-100 flex items-center justify-center text-[10px] overflow-hidden">
+                                    {user.photoURL ? <img src={user.photoURL} alt="" /> : (user.displayName || '?').charAt(0)}
+                                  </div>
+                                  <span className="font-bold text-sm">{user.displayName}</span>
+                                </div>
+                              </TableCell>
+                              <TableCell>
+                                <span className="font-mono text-xs text-slate-600">{user.email}</span>
+                              </TableCell>
+                              <TableCell>
+                                <Select 
+                                  value={editForm.role} 
+                                  onValueChange={v => setEditForm({...editForm, role: v})}
+                                >
+                                  <SelectTrigger className="h-8 py-0"><SelectValue /></SelectTrigger>
+                                  <SelectContent>
+                                    <SelectItem value="ADMIN">Administrador</SelectItem>
+                                    <SelectItem value="NEPHROLOGIST">Nefrólogo</SelectItem>
+                                    <SelectItem value="NURSE_PRE">Enfermera Pre-Trasplante</SelectItem>
+                                    <SelectItem value="NURSE_POST">Enfermera Post-Trasplante</SelectItem>
+                                    <SelectItem value="NURSE_AUX">Auxiliar de Enfermería</SelectItem>
+                                  </SelectContent>
+                                </Select>
+                              </TableCell>
+                              <TableCell className="text-right space-x-1 whitespace-nowrap">
+                                <Button size="sm" variant="outline" className="h-8 w-8 p-0 text-emerald-600" onClick={() => saveUserEdit(user.id)}>
+                                  <Check className="h-4 w-4" />
+                                </Button>
+                                <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => setEditingUserId(null)}>
+                                  <X className="h-4 w-4 text-slate-500" />
+                                </Button>
+                              </TableCell>
+                            </>
+                          ) : (
+                            <>
+                              <TableCell>
+                                <div className="flex items-center gap-2">
+                                  <div className="h-7 w-7 rounded-full bg-indigo-50 border border-indigo-100 flex items-center justify-center text-xs font-bold text-indigo-600 overflow-hidden shadow-xs">
+                                    {user.photoURL ? <img src={user.photoURL} alt="" /> : (user.displayName || '?').charAt(0)}
+                                  </div>
+                                  <span className="font-bold text-slate-800">{user.displayName}</span>
+                                </div>
+                              </TableCell>
+                              <TableCell className="font-mono text-xs text-slate-600">{user.email}</TableCell>
+                              <TableCell>
+                                <Badge variant="outline" className={`font-semibold shadow-xs ${
+                                  user.role === 'ADMIN' ? 'bg-amber-50 text-amber-700 border-amber-200' :
+                                  user.role === 'NEPHROLOGIST' ? 'bg-blue-50 text-blue-700 border-blue-200' :
+                                  'bg-emerald-50 text-emerald-700 border-emerald-200'
+                                }`}>
+                                  {formatRole(user.role)}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right space-x-1 whitespace-nowrap">
+                                <Button variant="ghost" size="sm" onClick={() => startEditUser(user)} title="Editar Rol">
+                                  <Edit className="h-4 w-4 text-slate-500 hover:text-indigo-600" />
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => removeFirestoreUser(user.id)} title="Eliminar Acceso">
+                                  <Trash2 className="h-4 w-4 text-rose-500 hover:text-rose-700" />
+                                </Button>
+                              </TableCell>
+                            </>
+                          )}
+                        </TableRow>
+                      ))}
+                      {firestoreUsers.length === 0 && (
+                        <TableRow>
+                          <TableCell colSpan={4} className="text-center text-muted-foreground py-12">
+                            No hay usuarios registrados en el sistema de autenticación.
+                          </TableCell>
+                        </TableRow>
+                      )}
+                    </TableBody>
+                  </Table>
+                </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card className="mt-6">
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-indigo-700">
+                <UserPlus className="h-5 w-5" />
+                Pre-autorización de Correos (Invitaciones)
+              </CardTitle>
+              <CardDescription>
+                Define qué correos electrónicos tienen permiso para ingresar y qué rol tendrán asignado al entrar por primera vez.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-6">
+              <div className="grid gap-4 md:grid-cols-3 p-4 border rounded-md bg-slate-50">
                 <div className="space-y-2">
-                  <Label>Nombre Completo</Label>
-                  <Input value={newUser.name} onChange={e => setNewUser({...newUser, name: e.target.value})} placeholder="Ej. Ana Pérez" />
+                  <Label>Correo Institucional</Label>
+                  <Input 
+                    value={newPreAuth.email} 
+                    onChange={e => setNewPreAuth({...newPreAuth, email: e.target.value})} 
+                    placeholder="ej. profesional@hospital.com" 
+                  />
                 </div>
                 <div className="space-y-2">
-                  <Label>Correo / Usuario</Label>
-                  <Input value={newUser.email} onChange={e => setNewUser({...newUser, email: e.target.value})} placeholder="ana@hospital.com" />
-                </div>
-                <div className="space-y-2">
-                  <Label>Rol</Label>
-                  <Select value={newUser.role} onValueChange={v => setNewUser({...newUser, role: v})}>
+                  <Label>Rol a Asignar</Label>
+                  <Select value={newPreAuth.role} onValueChange={v => setNewPreAuth({...newPreAuth, role: v})}>
                     <SelectTrigger><SelectValue/></SelectTrigger>
                     <SelectContent>
-                      <SelectItem value="ADMIN">Administrador</SelectItem>
-                      <SelectItem value="DOCTOR">Nefrólogo</SelectItem>
-                      <SelectItem value="NURSE">Enfermería General</SelectItem>
+                      <SelectItem value="NEPHROLOGIST">Nefrólogo</SelectItem>
                       <SelectItem value="NURSE_PRE">Enfermera Pre-Trasplante</SelectItem>
                       <SelectItem value="NURSE_POST">Enfermera Post-Trasplante</SelectItem>
+                      <SelectItem value="NURSE_AUX">Auxiliar de Enfermería</SelectItem>
+                      <SelectItem value="ADMIN">Administrador</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
                 <div className="flex items-end">
-                  <Button onClick={addUser} className="w-full"><UserPlus className="h-4 w-4 mr-2" /> Crear Usuario</Button>
+                  <Button onClick={addPreAuth} className="w-full bg-indigo-600 hover:bg-indigo-700">
+                    <UserPlus className="h-4 w-4 mr-2" /> Autorizar Correo
+                  </Button>
                 </div>
               </div>
 
@@ -352,81 +654,37 @@ export function Settings() {
                 <Table>
                   <TableHeader>
                     <TableRow>
-                      <TableHead>Nombre</TableHead>
-                      <TableHead>Correo / Usuario</TableHead>
-                      <TableHead>Rol</TableHead>
+                      <TableHead>Correo Autorizado</TableHead>
+                      <TableHead>Rol Pre-asignado</TableHead>
                       <TableHead className="text-right">Acciones</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {(config.users || []).map((user: any) => (
-                      <TableRow key={user.id}>
-                        {editingUserId === user.id ? (
-                          <>
-                            <TableCell>
-                              <Input 
-                                value={editForm.name} 
-                                onChange={e => setEditForm({...editForm, name: e.target.value})} 
-                                className="h-8 py-1"
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Input 
-                                value={editForm.email} 
-                                onChange={e => setEditForm({...editForm, email: e.target.value})} 
-                                className="h-8 py-1"
-                              />
-                            </TableCell>
-                            <TableCell>
-                              <Select 
-                                value={editForm.role} 
-                                onValueChange={v => setEditForm({...editForm, role: v})}
-                              >
-                                <SelectTrigger className="h-8 py-0"><SelectValue /></SelectTrigger>
-                                <SelectContent>
-                                  <SelectItem value="ADMIN">Administrador</SelectItem>
-                                  <SelectItem value="DOCTOR">Nefrólogo</SelectItem>
-                                  <SelectItem value="NURSE">Enfermería General</SelectItem>
-                                  <SelectItem value="NURSE_PRE">Enfermera Pre-Trasplante</SelectItem>
-                                  <SelectItem value="NURSE_POST">Enfermera Post-Trasplante</SelectItem>
-                                </SelectContent>
-                              </Select>
-                            </TableCell>
-                            <TableCell className="text-right space-x-1 whitespace-nowrap">
-                              <Button size="sm" variant="outline" className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700" onClick={() => saveUserEdit(user.id)}>
-                                <Check className="h-4 w-4" />
-                              </Button>
-                              <Button size="sm" variant="ghost" className="h-8 w-8 p-0" onClick={() => setEditingUserId(null)}>
-                                <X className="h-4 w-4 text-slate-500" />
-                              </Button>
-                            </TableCell>
-                          </>
-                        ) : (
-                          <>
-                            <TableCell className="font-bold">{user.name}</TableCell>
-                            <TableCell className="font-mono text-xs text-slate-600">{user.email}</TableCell>
-                            <TableCell className="font-medium text-slate-700">{formatRole(user.role)}</TableCell>
-                            <TableCell className="text-right space-x-1 whitespace-nowrap">
-                              <Button variant="ghost" size="sm" onClick={() => startEditUser(user)}>
-                                <Edit className="h-4 w-4 text-slate-500 hover:text-primary" />
-                              </Button>
-                              <Button variant="ghost" size="sm" onClick={() => removeUser(user.id)}>
-                                <Trash2 className="h-4 w-4 text-destructive" />
-                              </Button>
-                            </TableCell>
-                          </>
-                        )}
+                    {preAuthorizedUsers.map((item) => (
+                      <TableRow key={item.id}>
+                        <TableCell className="font-mono text-sm">{item.email}</TableCell>
+                        <TableCell>
+                          <Badge variant="secondary" className="font-medium bg-slate-100 text-slate-700">
+                            {formatRole(item.role)}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Button variant="ghost" size="sm" onClick={() => removePreAuth(item.email)}>
+                            <Trash2 className="h-4 w-4 text-rose-500" />
+                          </Button>
+                        </TableCell>
                       </TableRow>
                     ))}
-                    {(config.users || []).length === 0 && (
+                    {preAuthorizedUsers.length === 0 && (
                       <TableRow>
-                        <TableCell colSpan={4} className="text-center text-muted-foreground py-4">No hay usuarios registrados aparte del sistema base.</TableCell>
+                        <TableCell colSpan={3} className="text-center text-muted-foreground py-8">
+                          No hay correos pre-autorizados pendientes.
+                        </TableCell>
                       </TableRow>
                     )}
                   </TableBody>
                 </Table>
               </div>
-
             </CardContent>
           </Card>
         </TabsContent>

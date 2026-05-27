@@ -1,14 +1,16 @@
 import { useState, useEffect, useRef } from "react";
-import { Search, Bell, User, Activity, Clock, Loader2, ArrowRight, Globe } from "lucide-react";
+import { Search, Bell, User, Activity, Clock, Loader2, ArrowRight, Globe, LogOut } from "lucide-react";
 import { Input } from "@/components/ui/input";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { useTranslation } from "react-i18next";
 import { useNavigate } from "react-router-dom";
+import { useAuth } from "@/contexts/AuthContext";
 
 export function Header() {
   const { t, i18n } = useTranslation();
   const navigate = useNavigate();
+  const { user, logout, role } = useAuth();
   
   const [searchTerm, setSearchTerm] = useState("");
   const [results, setResults] = useState<{ patients: any[]; events: any[] } | null>(null);
@@ -185,7 +187,7 @@ export function Header() {
           )}
         </div>
       </div>
-      <div className="flex items-center gap-2">
+      <div className="flex items-center gap-4">
         <Button onClick={toggleLanguage} variant="ghost" size="sm" className="gap-1 text-sm font-medium">
           <Globe className="h-4 w-4" />
           {i18n.language === 'es' ? 'EN' : 'ES'}
@@ -195,8 +197,31 @@ export function Header() {
           <span className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-destructive"></span>
           <span className="sr-only">{t('header.notifications')}</span>
         </Button>
-        <div className="h-8 w-8 rounded-full bg-primary/10 flex items-center justify-center text-sm font-medium text-primary">
-          DR
+        
+        <div className="flex items-center gap-3 border-l pl-4 ml-2">
+          <div className="text-right hidden sm:block">
+            <p className="text-xs font-bold text-foreground leading-none">{user?.displayName || 'Usuario'}</p>
+            <p className="text-[10px] text-muted-foreground mt-1 uppercase tracking-tighter font-semibold">
+              {role === 'DOCTOR' ? 'Médico Especialista' : role === 'NURSE' ? 'Enfermera Postrasplante' : 'Administrador'}
+            </p>
+          </div>
+          
+          <div className="relative group">
+            <div className="h-9 w-9 rounded-full bg-indigo-100 border border-indigo-200 flex items-center justify-center text-sm font-bold text-indigo-700 overflow-hidden shadow-sm">
+              {user?.photoURL ? (
+                <img src={user.photoURL} alt={user.displayName || ''} className="h-full w-full object-cover" />
+              ) : (
+                (user?.displayName || 'U').charAt(0).toUpperCase()
+              )}
+            </div>
+            <button 
+              onClick={logout}
+              className="absolute -bottom-1 -right-1 h-5 w-5 rounded-full bg-white border shadow-sm flex items-center justify-center hover:bg-red-50 hover:text-red-600 hover:border-red-200 transition-colors text-muted-foreground"
+              title={i18n.language === 'es' ? 'Cerrar Sesión' : 'Logout'}
+            >
+              <LogOut className="h-3 w-3" />
+            </button>
+          </div>
         </div>
       </div>
     </header>

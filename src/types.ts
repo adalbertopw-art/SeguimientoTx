@@ -1,34 +1,45 @@
+export interface FHIRPatient {
+  id: string; // Internal/Postgres UUID
+  identifier: { system: string; value: string }[];
+  name: { family: string; given: string[] }[];
+  telecom: { system: 'phone' | 'email'; value: string }[];
+  gender: 'male' | 'female' | 'other' | 'unknown';
+  birthDate: string;
+  address: { line: string[]; city: string; state: string }[];
+}
+
 export interface Patient {
   id: string;
-  patientId: string; // MRN or National ID
+  patientId: string; // Mapping to FHIR identifier
   patientName: string;
-  firstName?: string;
-  lastName?: string;
+  firstName?: string; // FHIR name.given
+  lastName?: string; // FHIR name.family
   mrn?: string;
-  dob?: string;
+  dob?: string; // FHIR birthDate
   age?: string | number;
-  sex?: string;
+  sex?: string; // FHIR gender
   bloodType?: string;
   rh?: string;
   weight?: string | number;
   height?: string | number;
-  phone?: string;
-  email?: string;
-  address?: string;
+  phone?: string; // FHIR telecom
+  phones?: string[];
+  correo?: string; // FHIR telecom
+  direccion?: string; // FHIR address
   regimen?: string;
   insurer?: string;
   regional?: string;
   resident?: string;
-  transplantStatus?: string;
-  transplantDate?: string;
+  transplantStatus?: string; // Custom extension
+  transplantDate?: string; // Custom extension
   status?: string; // Activo, Inactivo, Evaluación
-  retransplant?: boolean;
+  retransplant?: boolean; // Custom extension
   activeFollowupStatus?: boolean;
   alerts?: any[];
   inactiveReason?: string;
   [key: string]: any; // fallback
   
-  // Immunology
+  // Immunology (Should map to Observations in FHIR)
   hla?: {
     a1?: string;
     a2?: string;
@@ -48,7 +59,7 @@ export interface Patient {
   serumLeftDate?: string;
   cpra?: number;
 
-  // Clinical Dates & Hitos
+  // Clinical Dates & Hitos (FHIR: Encounters, Procedures)
   entryDate?: string; // Entry to waitlist
   medicalBoardDate?: string;
   dialysis?: string; // Sí / No
@@ -56,7 +67,10 @@ export interface Patient {
   dialysisStartDate?: string;
   studyDate?: string;
   lastConsultDate?: string;
+  lastConsultTime?: string;
   nextConsultDate?: string;
+  nextConsultTime?: string;
+  nextConsultId?: string | null;
   surgeryConsult?: string;
   revisionDate?: string;
   inactivationDate?: string;
@@ -98,5 +112,6 @@ export interface PatientTimelineEvent {
   title: string;
   description: string;
   severity?: 'normal' | 'high' | 'critical' | string;
+  isHistorical?: boolean;
 }
 

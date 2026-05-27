@@ -1,0 +1,85 @@
+{
+  "entities": {
+    "User": {
+      "title": "User Profile",
+      "description": "User profile information and roles",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "description": "Firebase Auth UID" },
+        "email": { "type": "string", "description": "User email" },
+        "displayName": { "type": "string", "description": "User display name" },
+        "photoURL": { "type": "string", "description": "User photo URL" },
+        "role": { "type": "string", "enum": ["NEPHROLOGIST", "NURSE_PRE", "NURSE_POST", "NURSE_AUX", "ADMIN"], "description": "System role" },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Account creation time" },
+        "isInvited": { "type": "boolean", "description": "Whether the user was pre-invited by an admin" }
+      },
+      "required": ["email", "role", "createdAt"]
+    },
+    "Patient": {
+      "title": "Patient Profile",
+      "description": "Comprehensive longitudinal patient record",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string" },
+        "patientName": { "type": "string" },
+        "status": { "type": "string" },
+        "entryDate": { "type": "string", "format": "date", "description": "Date the patient entered the project" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["patientId", "patientName", "status", "entryDate"]
+    },
+    "ClinicalEvent": {
+      "title": "Clinical Timeline Event",
+      "description": "An event in the patient's Clinical Life Line",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "patient_id": { "type": "string" },
+        "event_type": { "type": "string" },
+        "event_timestamp": { "type": "string", "format": "date-time" },
+        "actor": { "type": "string" },
+        "payload_json": { "type": "object" },
+        "audit_metadata": { "type": "object" }
+      },
+      "required": ["patient_id", "event_type", "event_timestamp"]
+    },
+    "Appointment": {
+      "title": "Clinical Appointment",
+      "description": "Scheduled or past clinical encounter",
+      "type": "object",
+      "properties": {
+        "patientId": { "type": "string" },
+        "patientName": { "type": "string" },
+        "date": { "type": "string" },
+        "time": { "type": "string" },
+        "type": { "type": "string" },
+        "status": { "type": "string" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": "User",
+      "description": "User profile documents"
+    },
+    "/patients/{patientId}": {
+      "schema": "Patient",
+      "description": "Patient records"
+    },
+    "/appointments/{appointmentId}": {
+      "schema": "Appointment",
+      "description": "Clinical appointments"
+    },
+    "/patients/{patientId}/evaluations/{evalId}": {
+      "description": "Longitudinal evaluations"
+    },
+    "/patients/{patientId}/labs/{labId}": {
+      "description": "Laboratory results"
+    },
+    "/clinical_history/{eventId}": {
+      "schema": "ClinicalEvent",
+      "description": "Clinical lifecycle events"
+    }
+  }
+}

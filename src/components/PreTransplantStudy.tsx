@@ -7,22 +7,25 @@ import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from "@/
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
-import { Save, Loader2, Edit, X, Plus, UploadCloud, FileText, Sparkles, Check, CheckCircle2, AlertCircle, RefreshCw, Brain } from "lucide-react";
+import { Save, Loader2, Edit, X, Plus, UploadCloud, FileText, Sparkles, Check, CheckCircle2, AlertCircle, RefreshCw, Brain, Download, FileDown } from "lucide-react";
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { Dialog, DialogContent, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { HLAInput } from "./HLAInput";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 
 export const preTransplantTemplate = {
-  cabecera: { startStudyDate: "" },
+  cabecera: { startStudyDate: "", pdfUrl: "", pdfName: "" },
   labs: {
     hematology: { hemoclasificacion: {result: "", date: ""}, hemo_hb: {result: "", date: ""}, hemo_hto: {result: "", date: ""}, hemo_leuco: {result: "", date: ""}, hemo_plaq: {result: "", date: ""}, vsg: {result: "", date: ""}, pt: {result: "", date: ""}, inr: {result: "", date: ""}, ptt: {result: "", date: ""} },
     chemistry: { glicemia: {result: "", date: ""}, creatinina: {result: "", date: ""}, bun: {result: "", date: ""}, ast: {result: "", date: ""}, alt: {result: "", date: ""}, falc: {result: "", date: ""}, bili_tot: {result: "", date: ""}, bili_dir: {result: "", date: ""}, bili_ind: {result: "", date: ""}, ac_urico: {result: "", date: ""}, ldh: {result: "", date: ""} },
     mineral: { hierro: {result: "", date: ""}, ferritina: {result: "", date: ""}, sat_transf: {result: "", date: ""}, sodio: {result: "", date: ""}, potasio: {result: "", date: ""}, calcio: {result: "", date: ""}, fosforo: {result: "", date: ""}, pth: {result: "", date: ""} },
     lipids: { col_tot: {result: "", date: ""}, hdl: {result: "", date: ""}, ldl: {result: "", date: ""}, tg: {result: "", date: ""} },
-    serology: { vih: {result: "", date: ""}, chagas: {result: "", date: ""}, ebv_igg: {result: "", date: ""}, cmv_igm: {result: "", date: ""}, cmv_igg_2: {result: "", date: ""}, toxo_igg: {result: "", date: ""}, toxo_igm: {result: "", date: ""}, hepb_ags: {result: "", date: ""}, hepb_acags: {result: "", date: ""}, hepb_acigm: {result: "", date: ""}, hcv: {result: "", date: ""}, vdrl: {result: "", date: ""}, fta: {result: "", date: ""}, htlv: {result: "", date: ""}, ppd: {result: "", date: ""} },
+    serology: { vih: {result: "", date: ""}, chagas: {result: "", date: ""}, ebv_igg: {result: "", date: ""}, cmv_igm: {result: "", date: ""}, cmv_igg_2: {result: "", date: ""}, toxo_igg: {result: "", date: ""}, toxo_igm: {result: "", date: ""}, hepb_ags: {result: "", date: ""}, hepb_acags: {result: "", date: ""}, hepb_acigm: {result: "", date: ""}, hcv: {result: "", date: ""}, vdrl: {result: "", date: ""}, fta: {result: "", date: ""}, htlv: {result: "", date: ""}, ppd: {result: "", date: ""}, igra: {result: "", date: ""} },
     endo: { tsh: {result: "", date: ""}, hba1c: {result: "", date: ""}, ogtt: {result: "", date: ""}, pregnancy: {result: "", date: ""} },
     urine: { parcial: {result: "", date: ""}, urocultivo: {result: "", date: ""}, prot_24: {result: "", date: ""}, dep_creat_24: {result: "", date: ""} },
     tumor: { psa: {result: "", date: ""} },
-    immuno: { ana: {result: "", date: ""}, ancas: {result: "", date: ""}, c3: {result: "", date: ""}, c4: {result: "", date: ""}, dna: {result: "", date: ""}, hla_a: {result: "", date: ""}, hla_b: {result: "", date: ""}, hla_c: {result: "", date: ""}, hla_dr: {result: "", date: ""}, hla_dq: {result: "", date: ""}, pra_i: {result: "", date: ""}, pra_ii: {result: "", date: ""} }
+    immuno: { ana: {result: "", date: ""}, ancas: {result: "", date: ""}, c3: {result: "", date: ""}, c4: {result: "", date: ""}, dna: {result: "", date: ""}, hla_a: {result: "", date: ""}, hla_b: {result: "", date: ""}, hla_c: {result: "", date: ""}, hla_dr: {result: "", date: ""}, hla_dq: {result: "", date: ""}, pra_i: {result: "", date: ""}, pra_ii: {result: "", date: ""}, single_pra_i: {result: "", date: "", pdfName: ""}, single_pra_ii: {result: "", date: "", pdfName: ""} }
   },
   vaccines: {
     covid: [
@@ -60,16 +63,41 @@ const ResultDateRow = ({ path, label, extra }: { path: string[], label: string, 
   const { data, isEditing, updateNestedState } = React.useContext(PreTxContext);
   const valObj = path.reduce((obj: any, key: string) => obj && obj[key], data) || { result: "", date: "" };
   
+  const hasPDFSupport = valObj.hasOwnProperty('pdfName');
+
   return (
-    <div className="grid grid-cols-[1fr_2fr_1fr_auto] gap-2 items-center text-sm mb-2 border-b border-muted pb-2">
-      <span className="font-medium">{label}</span>
+    <div className="grid grid-cols-[1.2fr_1.8fr_1fr_auto] gap-2 items-center text-sm mb-2 border-b border-muted pb-2">
+      <div className="flex flex-col">
+        <span className="font-medium">{label}</span>
+        {hasPDFSupport && !isEditing && valObj.pdfName && (
+          <div className="flex items-center gap-1 mt-0.5 text-[10px] text-indigo-600 font-medium cursor-pointer hover:underline" onClick={() => window.open('#', '_blank')}>
+            <FileText className="h-3 w-3" />
+            <span className="truncate max-w-[100px]">{valObj.pdfName}</span>
+          </div>
+        )}
+      </div>
       {isEditing ? (
-        <Input 
-          className="h-8 text-xs" 
-          value={valObj.result || ""} 
-          onChange={(e) => updateNestedState([...path, 'result'], e.target.value)}
-          placeholder="Resultado..."
-        />
+        <div className="flex flex-col gap-1">
+          <Input 
+            className="h-8 text-xs" 
+            value={valObj.result || ""} 
+            onChange={(e) => updateNestedState([...path, 'result'], e.target.value)}
+            placeholder="Resultado..."
+          />
+          {hasPDFSupport && (
+            <div className="flex items-center gap-1">
+              <Input 
+                className="h-7 text-[10px] py-1" 
+                placeholder="Nombre PDF..." 
+                value={valObj.pdfName || ""} 
+                onChange={(e) => updateNestedState([...path, 'pdfName'], e.target.value)}
+              />
+              <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => alert("Simulación: Adjuntar PDF al resultado")}>
+                <UploadCloud className="h-3 w-3" />
+              </Button>
+            </div>
+          )}
+        </div>
       ) : (
         <span className="text-xs">{valObj.result || "—"}</span>
       )}
@@ -88,6 +116,63 @@ const ResultDateRow = ({ path, label, extra }: { path: string[], label: string, 
            {extra}
          </div>
       )}
+    </div>
+  );
+};
+
+const HLAStudyRow = () => {
+  const { data, isEditing, updateNestedState } = React.useContext(PreTxContext);
+  
+  const hlaData = {
+    a1: data.labs?.immuno?.hla_a?.result?.split(',')[0]?.trim() || "",
+    a2: data.labs?.immuno?.hla_a?.result?.split(',')[1]?.trim() || "",
+    b1: data.labs?.immuno?.hla_b?.result?.split(',')[0]?.trim() || "",
+    b2: data.labs?.immuno?.hla_b?.result?.split(',')[1]?.trim() || "",
+    c1: data.labs?.immuno?.hla_c?.result?.split(',')[0]?.trim() || "",
+    c2: data.labs?.immuno?.hla_c?.result?.split(',')[1]?.trim() || "",
+    dr1: data.labs?.immuno?.hla_dr?.result?.split(',')[0]?.trim() || "",
+    dr2: data.labs?.immuno?.hla_dr?.result?.split(',')[1]?.trim() || "",
+    dq1: data.labs?.immuno?.hla_dq?.result?.split(',')[0]?.trim() || "",
+    dq2: data.labs?.immuno?.hla_dq?.result?.split(',')[1]?.trim() || "",
+  };
+
+  const handleHLAChange = (newHLA: any) => {
+    updateNestedState(['labs', 'immuno', 'hla_a', 'result'], `${newHLA.a1}${newHLA.a2 ? ', ' + newHLA.a2 : ''}`);
+    updateNestedState(['labs', 'immuno', 'hla_b', 'result'], `${newHLA.b1}${newHLA.b2 ? ', ' + newHLA.b2 : ''}`);
+    updateNestedState(['labs', 'immuno', 'hla_c', 'result'], `${newHLA.c1}${newHLA.c2 ? ', ' + newHLA.c2 : ''}`);
+    updateNestedState(['labs', 'immuno', 'hla_dr', 'result'], `${newHLA.dr1}${newHLA.dr2 ? ', ' + newHLA.dr2 : ''}`);
+    updateNestedState(['labs', 'immuno', 'hla_dq', 'result'], `${newHLA.dq1}${newHLA.dq2 ? ', ' + newHLA.dq2 : ''}`);
+  };
+
+  const hlaDate = data.labs?.immuno?.hla_a?.date || "";
+
+  const handleDateChange = (date: string) => {
+    updateNestedState(['labs', 'immuno', 'hla_a', 'date'], date);
+    updateNestedState(['labs', 'immuno', 'hla_b', 'date'], date);
+    updateNestedState(['labs', 'immuno', 'hla_c', 'date'], date);
+    updateNestedState(['labs', 'immuno', 'hla_dr', 'date'], date);
+    updateNestedState(['labs', 'immuno', 'hla_dq', 'date'], date);
+  };
+
+  return (
+    <div className="space-y-4 mb-6 border-b pb-6">
+      <div className="flex items-center justify-between">
+        <h5 className="text-sm font-bold text-slate-600">Tipificación HLA (Histocompatibilidad)</h5>
+        <div className="flex items-center gap-2">
+           <Label className="text-xs">Fecha Tipificación:</Label>
+           {isEditing ? (
+             <Input 
+               type="date" 
+               className="h-8 text-xs w-32" 
+               value={hlaDate} 
+               onChange={(e) => handleDateChange(e.target.value)}
+             />
+           ) : (
+             <span className="text-xs font-medium">{hlaDate || "—"}</span>
+           )}
+        </div>
+      </div>
+      <HLAInput value={hlaData} onChange={handleHLAChange} disabled={!isEditing} />
     </div>
   );
 };
@@ -122,78 +207,110 @@ const SpecialtyRow = ({ path, label }: { path: string[], label: string }) => {
   );
 };
 
-const labLabels: Record<string, string> = {
-  hemoclasificacion: "Hemoclasificación",
-  hemo_hb: "Hemoglobina (Hb)",
-  hemo_hto: "Hematocrito (Hto)",
-  hemo_leuco: "Leucocitos",
-  hemo_plaq: "Plaquetas",
-  vsg: "VSG",
-  pt: "Tiempo de Protrombina (PT)",
-  inr: "INR",
-  ptt: "Tiempo Parcial de Tromboplastina (PTT)",
-  glicemia: "Glicemia",
-  creatinina: "Creatinina",
-  bun: "BUN",
-  ast: "AST (SGOT)",
-  alt: "ALT (SGPT)",
-  falc: "Fosfatasa Alcalina",
+const studyLabels: Record<string, string> = {
+  hemoclasificacion: "Hemoclasificación, Grupo Sanguíneo y Factor Rh",
+  hemo_hb: "Hemoglobina",
+  hemo_hto: "Hematocrito",
+  hemo_leuco: "Recuento Total de Leucocitos",
+  hemo_plaq: "Recuento Total de Plaquetas",
+  vsg: "Velocidad de Sedimentación Globular",
+  pt: "Tiempo de Protrombina",
+  inr: "Razón Normalizada Internacional",
+  ptt: "Tiempo Parcial de Tromboplastina",
+  glicemia: "Glicemia Basal en Ayunas",
+  creatinina: "Creatinina Sérica",
+  bun: "Nitrógeno Ureico en Sangre",
+  ast: "Aspartato Aminotransferasa",
+  alt: "Alanina Aminotransferasa",
+  falc: "Fosfatasa Alcalina Total",
   bili_tot: "Bilirrubina Total",
   bili_dir: "Bilirrubina Directa",
   bili_ind: "Bilirrubina Indirecta",
-  ac_urico: "Ácido Úrico",
-  ldh: "LDH",
+  ac_urico: "Ácido Úrico en Suero",
+  ldh: "Lactato Deshidrogenasa",
   hierro: "Hierro Sérico",
-  ferritina: "Ferritina",
+  ferritina: "Ferritina Sérica",
   sat_transf: "Saturación de Transferrina",
-  sodio: "Sodio",
-  potasio: "Potasio",
-  calcio: "Calcio",
-  fosforo: "Fósforo",
-  pth: "PTH",
+  sodio: "Sodio Sérico",
+  potasio: "Potasio Sérico",
+  calcio: "Calcio Sérico",
+  fosforo: "Fósforo Sérico",
+  pth: "Hormona Paratiroidea Intacta",
   col_tot: "Colesterol Total",
-  hdl: "Colesterol HDL",
-  ldl: "Colesterol LDL",
-  tg: "Triglicéridos",
-  vih: "VIH (Serología)",
-  chagas: "Chagas",
-  ebv_igg: "Epstein-Barr IgG",
+  hdl: "Colesterol de Alta Densidad",
+  ldl: "Colesterol de Baja Densidad",
+  tg: "Triglicéridos Totales",
+  vih: "Virus de Inmunodeficiencia Humana",
+  chagas: "Anticuerpos para Trypanosoma cruzi (Chagas)",
+  ebv_igg: "Virus de Epstein-Barr IgG",
   cmv_igm: "Citomegalovirus IgM",
   cmv_igg_2: "Citomegalovirus IgG",
-  toxo_igg: "Toxoplasma IgG",
-  toxo_igm: "Toxoplasma IgM",
-  hepb_ags: "Hepatitis B Ag Superficie",
-  hepb_acags: "Hepatitis B Ac Anti-S",
-  hepb_acigm: "Hepatitis B Ac Core IgM",
-  hcv: "Hepatitis C (HCV)",
-  vdrl: "VDRL/Sífilis",
-  fta: "FTA-ABS",
-  htlv: "HTLV I/II",
-  ppd: "PPD",
-  tsh: "TSH",
-  hba1c: "Hemoglobina Glicosilada (HbA1c)",
-  ogtt: "Curva Glicemia (OGTT)",
-  pregnancy: "Prueba de Embarazo (beta-HCG)",
-  parcial: "Parcial de Orina",
-  urocultivo: "Urocultivo",
-  prot_24: "Proteínas en 24 Horas",
-  dep_creat_24: "Depuración de Creatinina 24h",
-  psa: "Antígeno Prostático (PSA)",
-  ana: "ANA",
-  ancas: "ANCAs",
-  c3: "C3 (Complemento)",
-  c4: "C4 (Complemento)",
-  dna: "Anti-DNA",
-  hla_a: "HLA Clase I Tipo A",
-  hla_b: "HLA Clase I Tipo B",
-  hla_c: "HLA Clase I Tipo C",
-  hla_dr: "HLA Clase II Tipo DR",
-  hla_dq: "HLA Clase II Tipo DQ",
-  pra_i: "PRA Clase I",
-  pra_ii: "PRA Clase II"
+  toxo_igg: "Toxoplasma gondii IgG",
+  toxo_igm: "Toxoplasma gondii IgM",
+  hepb_ags: "Antígeno de Superficie de Hepatitis B",
+  hepb_acags: "Anticuerpos contra el Antígeno de Superficie de Hepatitis B",
+  hepb_acigm: "Anticuerpos contra el Antígeno Core de Hepatitis B IgM",
+  hcv: "Virus de la Hepatitis C",
+  vdrl: "Prueba No Treponémica para Sífilis",
+  fta: "Prueba Treponémica Confirmatoria para Sífilis",
+  htlv: "Virus Linfotrópico Humano Tipo I y II",
+  ppd: "Prueba de Tuberculina",
+  igra: "Prueba de Liberación de Interferón Gamma",
+  tsh: "Hormona Estimulante de la Tiroides",
+  hba1c: "Hemoglobina Glicosilada",
+  ogtt: "Prueba de Tolerancia a la Glucosa Oral",
+  pregnancy: "Prueba de Embarazo Subunidad Beta-HCG",
+  parcial: "Citoquímico y Parcial de Orina",
+  urocultivo: "Urocultivo con Identificación y Antibiograma",
+  prot_24: "Proteína en Orina de Veinticuatro Horas",
+  dep_creat_24: "Depuración de Creatinina en Orina de Veinticuatro Horas",
+  psa: "Antígeno Prostático Específico Total",
+  ana: "Anticuerpos Antinucleares",
+  ancas: "Anticuerpos Anticitoplasma de Neutrófilos",
+  c3: "Fracción C3 del Complemento",
+  c4: "Fracción C4 del Complemento",
+  dna: "Anticuerpos Anti-DNA de Doble Cadena",
+  hla_a: "Tipificación HLA Clase I Locus A",
+  hla_b: "Tipificación HLA Clase I Locus B",
+  hla_c: "Tipificación HLA Clase I Locus C",
+  hla_dr: "Tipificación HLA Clase II Locus DR",
+  hla_dq: "Tipificación HLA Clase II Locus DQ",
+  pra_i: "Panel de Anticuerpos Reactivos Clase I",
+  pra_ii: "Panel de Anticuerpos Reactivos Clase II",
+  single_pra_i: "Estudio de Identificación de Anticuerpos Single Antigen Clase I",
+  single_pra_ii: "Estudio de Identificación de Anticuerpos Single Antigen Clase II",
+  ekg: "Electrocardiograma en Reposo",
+  echo: "Ecocardiograma Transtorácico",
+  echo_dobut: "Ecocardiograma de Estrés con Farmacológico",
+  rx_torax: "Radiografía de Tórax",
+  rx_abdomen: "Radiografía de Abdomen",
+  us_abdomen: "Ecografía de Abdomen Total",
+  duplex_ven_il: "Ecografía Dúplex Venosa de Vasos Ilíacos",
+  duplex_art_il: "Ecografía Dúplex Arterial de Vasos Ilíacos",
+  us_mmii: "Ecografía Dúplex de Miembros Inferiores",
+  mamografia: "Mamografía de Tamizaje",
+  endo_alta: "Esofagogastroduodenoscopia con Biopsia",
+  rectosig: "Rectosigmoidoscopia",
+  cistoscopia: "Cistoscopia y Evaluación de Vía Urinaria",
+  citologia: "Citología Cervicovaginal"
 };
 
-export function PreTransplantStudy({ patientId, initialData, onSave }: { patientId: string, initialData: any, onSave: () => void }) {
+const sectionLabels: Record<string, string> = {
+  hematology: "Hematología y Pruebas de Coagulación",
+  chemistry: "Química Sanguínea y Perfil Metabólico",
+  mineral: "Metabolismo Mineral y Óseo",
+  lipids: "Perfil Lipídico Completo",
+  serology: "Serología e Infectología (Tamizaje Viral)",
+  endo: "Evaluación Endocrinológica y Metabólica",
+  urine: "Uroanálisis y Función Renal en Orina",
+  tumor: "Marcadores Tumorales de Tamizaje",
+  immuno: "Inmunología de Trasplante y Tipificación HLA",
+  cardio: "Evaluación y Diagnóstico Cardiológico",
+  radio: "Radiología e Imágenes Diagnósticas",
+  uro: "Evaluación de Vía Urinaria y Urología"
+};
+
+export function PreTransplantStudy({ patientId, patientName, initialData, onSave }: { patientId: string, patientName?: string, initialData: any, onSave: () => void }) {
   const parsedData = Array.isArray(initialData) ? initialData.length > 0 ? initialData : [preTransplantTemplate] : (initialData ? [initialData] : [preTransplantTemplate]);
   const [studies, setStudies] = useState<any[]>(parsedData);
   const [selectedIndex, setSelectedIndex] = useState(parsedData.length - 1);
@@ -378,6 +495,111 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
     setSelectedExamsToIntegrate({});
   };
 
+  const handleExportTxt = () => {
+    let content = `ESTUDIOS PRE-TRASPLANTE - ${patientName || patientId}\n`;
+    content += `Documento: ${patientId}\n`;
+    content += `Fecha de exportación: ${new Date().toLocaleString()}\n`;
+    const study = studies[selectedIndex];
+    content += `Control: ${selectedIndex === 0 ? 'Estudio Inicial' : 'Control ' + selectedIndex} (${study.cabecera?.startStudyDate || 'N/A'})\n`;
+    if (study.cabecera?.pdfName) {
+      content += `Documento Adjunto: ${study.cabecera.pdfName}\n`;
+    }
+    content += '\n';
+
+    const sectionsToExport = [
+      { key: 'labs', title: 'LABORATORIOS' },
+      { key: 'images', title: 'PRUEBAS DIAGNÓSTICAS E IMÁGENES' }
+    ];
+
+    sectionsToExport.forEach(rootSec => {
+      if (study[rootSec.key]) {
+        content += `========== ${rootSec.title} ==========\n\n`;
+        Object.keys(study[rootSec.key]).forEach(secKey => {
+          let sectionTitle = sectionLabels[secKey] || secKey.toUpperCase();
+          if (rootSec.key === 'images' && secKey === 'endo') sectionTitle = "Endoscopias";
+          content += `--- ${sectionTitle} ---\n`;
+          const section = study[rootSec.key][secKey];
+          Object.keys(section).forEach(paramKey => {
+            const val = section[paramKey];
+            const label = studyLabels[paramKey] || paramKey;
+            let line = `${label}: ${val.result || 'N/A'} (Fecha: ${val.date || 'N/A'})`;
+            if (val.pdfName) line += ` [Doc: ${val.pdfName}]`;
+            content += line + '\n';
+          });
+          content += '\n';
+        });
+      }
+    });
+
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `estudio_pretransplante_${patientId}_${new Date().toISOString().split('T')[0]}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPdf = () => {
+    try {
+      const doc = new jsPDF();
+      const study = studies[selectedIndex];
+      
+      doc.setFontSize(16);
+      doc.text("Estudios Pre-Trasplante", 14, 15);
+      doc.setFontSize(10);
+      doc.text(`Paciente: ${patientName || 'N/A'}`, 14, 22);
+      doc.text(`Documento: ${patientId}`, 14, 27);
+      doc.text(`Control: ${selectedIndex === 0 ? 'Estudio Inicial' : 'Control ' + selectedIndex} (${study.cabecera?.startStudyDate || 'N/A'})`, 14, 32);
+      if (study.cabecera?.pdfName) {
+        doc.text(`Documento Adjunto: ${study.cabecera.pdfName}`, 14, 37);
+        doc.text(`Fecha Exportación: ${new Date().toLocaleString()}`, 14, 42);
+      } else {
+        doc.text(`Fecha Exportación: ${new Date().toLocaleString()}`, 14, 37);
+      }
+
+      const tableData: any[] = [];
+      const sectionsToExport = [
+        { key: 'labs' },
+        { key: 'images' }
+      ];
+
+      sectionsToExport.forEach(rootSec => {
+        if (study[rootSec.key]) {
+          Object.keys(study[rootSec.key]).forEach(secKey => {
+            let sectionTitle = sectionLabels[secKey] || secKey.toUpperCase();
+            if (rootSec.key === 'images' && secKey === 'endo') sectionTitle = "Endoscopias";
+            const section = study[rootSec.key][secKey];
+            Object.keys(section).forEach(paramKey => {
+              const val = section[paramKey];
+              if (val.result || val.date || val.pdfName) {
+                const label = studyLabels[paramKey] || paramKey;
+                let resultText = val.result || '---';
+                if (val.pdfName) resultText += ` (Adjunto: ${val.pdfName})`;
+                tableData.push([sectionTitle, label, resultText, val.date || '---']);
+              }
+            });
+          });
+        }
+      });
+
+      autoTable(doc, {
+        head: [['Sección', 'Examen/Imagen', 'Resultado', 'Fecha']],
+        body: tableData,
+        startY: study.cabecera?.pdfName ? 50 : 45,
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255 },
+      });
+
+      doc.save(`estudio_pretransplante_${patientId}_${new Date().toISOString().split('T')[0]}.pdf`);
+    } catch (err) {
+      console.error("PDF Export Error:", err);
+      alert("Error al generar el PDF.");
+    }
+  };
+
   const clearAiState = () => {
     setFileName("");
     setFileBase64("");
@@ -393,6 +615,14 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
         <div className="flex justify-between items-center bg-muted/30 p-2 rounded-md">
         <h3 className="font-bold text-lg text-primary">Estudios y Exámenes Pretrasplante</h3>
         <div className="flex items-center gap-2">
+          <Button variant="outline" size="sm" onClick={handleExportTxt} className="h-8 text-xs flex items-center gap-1">
+            <Download className="h-3 w-3" />
+            TXT
+          </Button>
+          <Button variant="outline" size="sm" onClick={handleExportPdf} className="h-8 text-xs flex items-center gap-1">
+            <FileDown className="h-3 w-3" />
+            PDF
+          </Button>
           {/* AI Import Dialog */}
           <Dialog open={isAiExtractOpen} onOpenChange={(open) => {
             setIsAiExtractOpen(open);
@@ -553,7 +783,7 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
 
                                 const key = `${sec}.${param}`;
                                 const isChecked = !!selectedExamsToIntegrate[key];
-                                const label = labLabels[param] || param.toUpperCase();
+                                const label = studyLabels[param] || param.toUpperCase();
 
                                 // Find current value in form state
                                 const currentInForm = data.labs?.[sec]?.[param] || { result: "", date: "" };
@@ -687,7 +917,35 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
                   <div className="text-sm font-medium p-2 bg-muted rounded-md">{data.cabecera?.startStudyDate || "No registrada"}</div>
                 )}
               </div>
-              <div className="pt-6 text-xs text-muted-foreground italic">
+              <div>
+                <Label>Documento PDF Asociado</Label>
+                <div className="flex items-center gap-2 mt-1">
+                  {isEditing ? (
+                    <div className="flex items-center gap-2 w-full">
+                      <Input 
+                        placeholder="Nombre o descripción del documento..." 
+                        className="h-9 text-xs"
+                        value={data.cabecera?.pdfName || ""}
+                        onChange={(e) => updateNestedState(['cabecera', 'pdfName'], e.target.value)}
+                      />
+                      <Button variant="outline" size="sm" className="h-9 text-xs shrink-0" onClick={() => alert("Simulación: En producción aquí se integra un gestor de archivos HL7/FHIR Binary.")}>
+                        <UploadCloud className="h-3.5 w-3.5 mr-1" /> Adjuntar
+                      </Button>
+                    </div>
+                  ) : (
+                    data.cabecera?.pdfName ? (
+                      <div className="flex items-center gap-2 p-2 bg-indigo-50 border border-indigo-100 rounded-md w-full">
+                        <FileText className="h-4 w-4 text-indigo-600" />
+                        <span className="text-xs font-medium text-indigo-900 truncate">{data.cabecera.pdfName}</span>
+                        <Button variant="ghost" size="sm" className="h-6 px-2 text-[10px] ml-auto" onClick={() => window.open('#', '_blank')}>Ver PDF</Button>
+                      </div>
+                    ) : (
+                      <div className="text-xs text-muted-foreground p-2 border border-dashed rounded-md w-full bg-slate-50/50 italic">Sin documentos adjuntos</div>
+                    )
+                  )}
+                </div>
+              </div>
+              <div className="pt-2 text-xs text-muted-foreground italic col-span-2">
                 * El resto de la información demográfica (Nombre, EPS, Etiología, Diálisis, etc.) se gestiona en la pestaña "Perfil Completo".
               </div>
             </div>
@@ -765,6 +1023,7 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
                 <ResultDateRow path={['labs','serology','fta']} label="FTA ABS" />
                 <ResultDateRow path={['labs','serology','htlv']} label="HTLV I y II" />
                 <ResultDateRow path={['labs','serology','ppd']} label="PPD (Mantoux)" />
+                <ResultDateRow path={['labs','serology','igra']} label="Interferon Gamma (IGRA)" />
               </div>
 
               <div>
@@ -795,13 +1054,13 @@ export function PreTransplantStudy({ patientId, initialData, onSave }: { patient
                 <ResultDateRow path={['labs','immuno','c3']} label="C3" />
                 <ResultDateRow path={['labs','immuno','c4']} label="C4" />
                 <ResultDateRow path={['labs','immuno','dna']} label="DNA Anticuerpos" />
-                <ResultDateRow path={['labs','immuno','hla_a']} label="HLA A" />
-                <ResultDateRow path={['labs','immuno','hla_b']} label="HLA B" />
-                <ResultDateRow path={['labs','immuno','hla_c']} label="HLA C" />
-                <ResultDateRow path={['labs','immuno','hla_dr']} label="HLA DR" />
-                <ResultDateRow path={['labs','immuno','hla_dq']} label="HLA DQ" />
-                <ResultDateRow path={['labs','immuno','pra_i']} label="PRA Clase I" />
-                <ResultDateRow path={['labs','immuno','pra_ii']} label="PRA Clase II" />
+                
+                <HLAStudyRow />
+
+                <ResultDateRow path={['labs','immuno','pra_i']} label="PRA Clase I (%)" />
+                <ResultDateRow path={['labs','immuno','pra_ii']} label="PRA Clase II (%)" />
+                <ResultDateRow path={['labs','immuno','single_pra_i']} label="Single PRA Clase I" />
+                <ResultDateRow path={['labs','immuno','single_pra_ii']} label="Single PRA Clase II" />
               </div>
 
             </div>

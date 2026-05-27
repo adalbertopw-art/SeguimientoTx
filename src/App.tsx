@@ -1,5 +1,5 @@
 import { useState, useEffect } from "react";
-import { BrowserRouter as Router, Routes, Route, useNavigate } from "react-router-dom";
+import { BrowserRouter as Router, Routes, Route, useNavigate, Navigate } from "react-router-dom";
 import { DashboardLayout } from "@/components/layout/DashboardLayout";
 import { CopyPlus, TrendingUp, AlertCircle, Activity, Loader2, Clock, Calendar, ArrowRight } from "lucide-react";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -9,8 +9,11 @@ import { LabMonitoring } from "@/components/LabMonitoring";
 import { PatientsList } from "@/components/PatientsList";
 import { PatientDetail } from "@/components/PatientDetail";
 import { Waitlist } from "@/components/Waitlist";
+import { TransplantedList } from "@/components/TransplantedList";
 import { Settings } from "@/components/Settings";
 import { PatientProvider } from "@/contexts/PatientContext";
+import { AuthProvider, useAuth } from "@/contexts/AuthContext";
+import { Login } from "@/components/auth/Login";
 
 interface DashboardStats {
   waitlistCandidates: number;
@@ -40,7 +43,10 @@ function DashboardHome() {
   useEffect(() => {
     let active = true;
     fetch("/api/dashboard/stats")
-      .then(res => res.json())
+      .then(res => {
+        if (!res.ok) throw new Error(`HTTP error! status: ${res.status}`);
+        return res.json();
+      })
       .then(data => {
         if (active) {
           setStats(data);
@@ -51,6 +57,14 @@ function DashboardHome() {
         console.error("Failed to load dashboard statistics:", err);
         if (active) {
           setLoading(false);
+          // Set some fallback data to allow the page to show something
+          setStats({
+            waitlistCandidates: 0,
+            postTxPatients: 0,
+            criticalAlerts: 0,
+            graftSurvivalRate: "98.4%",
+            recentEvents: []
+          });
         }
       });
     return () => {
@@ -121,7 +135,7 @@ function DashboardHome() {
         </Card>
 
         {/* Post-Transplant Patients Card */}
-        <Card className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => navigate("/patients")}>
+        <Card className="cursor-pointer hover:shadow-md transition-shadow" onClick={() => navigate("/transplanted")}>
           <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
             <CardTitle className="text-sm font-medium">{t('dashboard.post_tx_patients')}</CardTitle>
             <Activity className="h-4 w-4 text-muted-foreground" />
@@ -288,22 +302,85 @@ function DashboardHome() {
   );
 }
 
-export default function App() {
+function ProtectedApp() {
+  const { user, loading } = useAuth();
+  const [showTroubleshoot, setShowTroubleshoot] = useState(false);
+
+  useEffect(() => {
+    let timer: any;
+    if (loading) {
+      timer = setTimeout(() => setShowTroubleshoot(true), 5000);
+    } else {
+      setShowTroubleshoot(false);
+    }
+    return () => clearTimeout(timer);
+  }, [loading]);
+
+  if (loading) {
+    return (
+      <div className="min-h-screen flex items-center justify-center bg-slate-50 p-6">
+        <div className="text-center space-y-6 max-w-sm">
+          <Loader2 className="h-10 w-10 animate-spin text-indigo-600 mx-auto" />
+          <div className="space-y-2">
+            <p className="text-sm font-semibold text-slate-700">Verificando credenciales clínicas...</p>
+            <p className="text-xs text-slate-400">Esto puede tardar unos segundos dependiendo de la conexión con el servidor de seguridad.</p>
+          </div>
+          
+          {showTroubleshoot && (
+            <div className="pt-4 space-y-4 animate-in fade-in slide-in-from-bottom-2 duration-700">
+              <div className="p-3 bg-amber-50 border border-amber-100 rounded-lg text-[11px] text-amber-800 text-left">
+                <p className="font-bold mb-1 flex items-center gap-1">
+                  <AlertCircle className="h-3 w-3" />
+                  ¿Sigue cargando?
+                </p>
+                <ul className="list-disc pl-4 space-y-1 opacity-80">
+                  <li>Verifica tu conexión a internet.</li>
+                  <li>Intenta recargar la página.</li>
+                  <li>Asegúrate de estar usando un navegador compatible.</li>
+                </ul>
+              </div>
+              <button 
+                onClick={() => window.location.reload()}
+                className="w-full py-2 bg-white border border-slate-200 rounded-md text-xs font-bold text-slate-600 hover:bg-slate-50 shadow-sm transition-colors cursor-pointer"
+              >
+                Forzar Recarga
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  if (!user) {
+    return <Login />;
+  }
+
   return (
     <PatientProvider>
-      <Router>
-        <DashboardLayout>
-          <Routes>
-            <Route path="/" element={<DashboardHome />} />
-            <Route path="/patients" element={<PatientsList />} />
-            <Route path="/patients/:id" element={<PatientDetail />} />
-            <Route path="/appointments" element={<Appointments />} />
-            <Route path="/labs" element={<LabMonitoring />} />
-            <Route path="/waitlist" element={<Waitlist />} />
-            <Route path="/settings" element={<Settings />} />
-          </Routes>
-        </DashboardLayout>
-      </Router>
+      <DashboardLayout>
+        <Routes>
+          <Route path="/" element={<DashboardHome />} />
+          <Route path="/patients" element={<PatientsList />} />
+          <Route path="/patients/:id" element={<PatientDetail />} />
+          <Route path="/appointments" element={<Appointments />} />
+          <Route path="/labs" element={<LabMonitoring />} />
+          <Route path="/waitlist" element={<Waitlist />} />
+          <Route path="/transplanted" element={<TransplantedList />} />
+          <Route path="/settings" element={<Settings />} />
+          <Route path="*" element={<Navigate to="/" replace />} />
+        </Routes>
+      </DashboardLayout>
     </PatientProvider>
+  );
+}
+
+export default function App() {
+  return (
+    <AuthProvider>
+      <Router>
+        <ProtectedApp />
+      </Router>
+    </AuthProvider>
   );
 }

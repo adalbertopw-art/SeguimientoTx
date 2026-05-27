@@ -1,7 +1,9 @@
 import { useState, useEffect } from "react";
 import { useTranslation } from "react-i18next";
 import { Link } from "react-router-dom";
-import { Search, Filter, AlertCircle, Activity, UserCheck, UserX, Clock, ShieldAlert, FileDown, Loader2, FileSpreadsheet, Users, FileText, Mail, Sparkles, Brain } from "lucide-react";
+import { Search, Filter, AlertCircle, Activity, UserCheck, UserX, Clock, ShieldAlert, FileDown, Loader2, FileSpreadsheet, Users, FileText, Mail, Sparkles, Brain, Download } from "lucide-react";
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -11,11 +13,12 @@ import { initAuth, googleSignIn, getAccessToken } from "@/services/auth";
 import { sendEmail } from "@/services/gmailService";
 import { fetchSpreadsheetData, parseSheetToObjects, getSpreadsheetId } from "@/services/sheets";
 import { CSVImporter } from "@/components/CSVImporter";
+import { HLAInput } from "./HLAInput";
 
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
 import { Checkbox } from "@/components/ui/checkbox";
 import { ScrollArea } from "@/components/ui/scroll-area";
@@ -26,43 +29,82 @@ import { usePatients } from "@/contexts/PatientContext";
 import { ColumnManager, ColumnDef } from "./ColumnManager";
 
 const DEFAULT_ACTIVE_COLUMNS: ColumnDef[] = [
-  { id: 'patientName', label: 'NOMBRES Y APELLIDOS', sortKey: 'patientName' },
-  { id: 'patientId', label: 'DOCUMENTO', sortKey: 'patientId' },
-  { id: 'insurer', label: 'ASEGURADOR', sortKey: 'insurer' },
-  { id: 'regimen', label: 'REGIMEN', sortKey: 'regimen' },
-  { id: 'phone', label: 'TELEFONO', sortKey: 'phone' },
-  { id: 'covidVaccineDate', label: 'FECHA VACUNA COVID', sortKey: 'covidVaccineDate' },
-  { id: 'dob', label: 'FECHA NACIMIENTO', sortKey: 'dob' },
-  { id: 'age', label: 'EDAD', sortKey: 'age' },
-  { id: 'weight', label: 'PESO', sortKey: 'weight' },
-  { id: 'height', label: 'TALLA', sortKey: 'height' },
-  { id: 'bloodType', label: 'GRUPO SANGUÍNEO/RH', sortKey: 'bloodType' },
-  { id: 'hlaA', label: 'HLA A1/A2', disableSort: true },
-  { id: 'hlaB', label: 'HLA B1/B2', disableSort: true },
-  { id: 'hlaC', label: 'HLA C1/C2', disableSort: true },
-  { id: 'hlaDR', label: 'HLA DR1/DR2', disableSort: true },
-  { id: 'hlaDQ', label: 'HLA DQ1/DQ2', disableSort: true },
-  { id: 'praDate', label: 'FECHA PRA', sortKey: 'praDate' },
-  { id: 'praQuantitative', label: 'PRA CUANTITATIVO', sortKey: 'praQuantitative' },
-  { id: 'praSingle', label: 'PRA SINGLE', sortKey: 'praSingle' },
-  { id: 'orderPra', label: 'ORDEN SOLICITUD PRA', sortKey: 'orderPra' },
-  { id: 'medicalBoardDate', label: 'FECHA JUNTA MEDICA', sortKey: 'medicalBoardDate' },
-  { id: 'historySummary', label: 'RESUMEN HISTORIA CLINICA', disableSort: true },
-  { id: 'regional', label: 'REGIONAL', sortKey: 'regional' },
-  { id: 'entryDate', label: 'FECHA INGRESO LISTA', sortKey: 'entryDate' },
-  { id: 'resident', label: 'RESIDENTE', sortKey: 'resident' },
-  { id: 'dialysis', label: 'DIALISIS', sortKey: 'dialysis' },
-  { id: 'studyDate', label: 'FECHA ESTUDIO', sortKey: 'studyDate' },
-  { id: 'dialysisStartDate', label: 'FECHA INICIO DIALISIS', sortKey: 'dialysisStartDate' },
-  { id: 'lastConsultDate', label: 'FECHA ULTIMA CONSULTA', sortKey: 'lastConsultDate' },
-  { id: 'nextConsultDate', label: 'PROXIMA CONSULTA', sortKey: 'nextConsultDate' },
-  { id: 'surgeryConsult', label: 'CONSULTA CIRUGIA', sortKey: 'surgeryConsult' },
-  { id: 'serumLeftDate', label: 'FECHA DEJO SUERO', sortKey: 'serumLeftDate' },
-  { id: 'revisionDate', label: 'FECHA REVISION', sortKey: 'revisionDate' },
-  { id: 'inactivationDate', label: 'FECHA INACTIVACION', sortKey: 'inactivationDate' },
-  { id: 'advanceDirectives', label: 'VOLUNTADES ANTICIPADAS', sortKey: 'advanceDirectives' },
-  { id: 'lastConsultObs', label: 'OBSERVACIONES ULTIMA CONSULTA', disableSort: true }
+  { id: 'patientName', label: 'NOMBRES Y APELLIDOS COMPLETOS', sortKey: 'patientName' },
+  { id: 'patientId', label: 'NÚMERO DE DOCUMENTO DE IDENTIDAD', sortKey: 'patientId' },
+  { id: 'regimen', label: 'RÉGIMEN DE AFILIACIÓN', sortKey: 'regimen' },
+  { id: 'insurer', label: 'ENTIDAD ASEGURADORA (EPS)', sortKey: 'insurer' },
+  { id: 'phone', label: 'TELÉFONO DE CONTACTO', sortKey: 'phone' },
+  { id: 'covidVaccineDate', label: 'FECHA ÚLTIMA VACUNA COVID-19', sortKey: 'covidVaccineDate' },
+  { id: 'dob', label: 'FECHA DE NACIMIENTO', sortKey: 'dob' },
+  { id: 'age', label: 'EDAD CRONOLÓGICA', sortKey: 'age' },
+  { id: 'weight', label: 'PESO CORPORAL (KG)', sortKey: 'weight' },
+  { id: 'height', label: 'TALLA / ESTATURA (CM)', sortKey: 'height' },
+  { id: 'bloodType', label: 'GRUPO SANGUÍNEO Y FACTOR RH', sortKey: 'bloodType' },
+  { id: 'hlaA', label: 'HLA CLASE I - LOCUS A (A1/A2)', disableSort: true },
+  { id: 'hlaB', label: 'HLA CLASE I - LOCUS B (B1/B2)', disableSort: true },
+  { id: 'hlaC', label: 'HLA CLASE I - LOCUS C (C1/C2)', disableSort: true },
+  { id: 'hlaDR', label: 'HLA CLASE II - LOCUS DR (DR1/DR2)', disableSort: true },
+  { id: 'hlaDQ', label: 'HLA CLASE II - LOCUS DQ (DQ1/DQ2)', disableSort: true },
+  { id: 'praDate', label: 'FECHA DE PANEL DE ANTICUERPOS REACTIVOS (PRA)', sortKey: 'praDate' },
+  { id: 'praQuantitative', label: 'PRA CUANTITATIVO (CPRA %)', sortKey: 'praQuantitative' },
+  { id: 'praSingle', label: 'SINGLE ANTIGEN PRA (SAB)', sortKey: 'praSingle' },
+  { id: 'orderPra', label: 'ORDEN DE SOLICITUD DE PRA GENERADA', sortKey: 'orderPra' },
+  { id: 'medicalBoardDate', label: 'FECHA DE JUNTA MÉDICA DE TRASPLANTE', sortKey: 'medicalBoardDate' },
+  { id: 'historySummary', label: 'RESUMEN DE HISTORIA CLÍNICA', disableSort: true },
+  { id: 'regional', label: 'REGIONAL DE SALUD / SEDE', sortKey: 'regional' },
+  { id: 'entryDate', label: 'FECHA DE INGRESO A LISTA DE ESPERA', sortKey: 'entryDate' },
+  { id: 'resident', label: 'MÉDICO RESIDENTE / COORDINADOR', sortKey: 'resident' },
+  { id: 'dialysis', label: 'MODALIDAD DE DIÁLISIS ACTUAL', sortKey: 'dialysis' },
+  { id: 'studyDate', label: 'FECHA DE INICIO ESTUDIO PRE-TRASPLANTE', sortKey: 'studyDate' },
+  { id: 'dialysisStartDate', label: 'FECHA DE INICIO DE TERAPIA DIALÍTICA', sortKey: 'dialysisStartDate' },
+  { id: 'lastConsultDate', label: 'FECHA DE ÚLTIMA CONSULTA ESPECIALIZADA', sortKey: 'lastConsultDate' },
+  { id: 'nextConsultDate', label: 'FECHA PROGRAMADA PRÓXIMA CONSULTA', sortKey: 'nextConsultDate' },
+  { id: 'surgeryConsult', label: 'CONSULTA POR CIRUGÍA DE TRASPLANTE', sortKey: 'surgeryConsult' },
+  { id: 'serumLeftDate', label: 'FECHA DE ENTREGA DE SUERO (LAB)', sortKey: 'serumLeftDate' },
+  { id: 'revisionDate', label: 'FECHA DE REVISIÓN DE EXPEDIENTE', sortKey: 'revisionDate' },
+  { id: 'inactivationDate', label: 'FECHA DE INACTIVACIÓN EN LISTA', sortKey: 'inactivationDate' },
+  { id: 'advanceDirectives', label: 'VOLUNTADES ANTICIPADAS REGISTRADAS', sortKey: 'advanceDirectives' },
+  { id: 'lastConsultObs', label: 'OBSERVACIONES DE LA ÚLTIMA EVALUACIÓN', disableSort: true }
 ];
+
+const REGIMEN_MAIN_OPTIONS = [
+  "Contributivo",
+  "Subsidiado",
+  "EPS Indígenas (EPSI)"
+];
+
+const REGIMEN_SPECIAL_OPTIONS = [
+  "Policía Nacional",
+  "Fuerzas Militares",
+  "Magisterio – Fomag",
+  "Ecopetrol",
+  "Universidades"
+];
+
+const REGIMEN_ADDITIONAL_OPTIONS = [
+  "Prepagada",
+  "Póliza",
+  "Particular",
+  "Particular internacional"
+];
+
+const ALL_REGIMEN_VALUES = [
+  ...REGIMEN_MAIN_OPTIONS,
+  ...REGIMEN_SPECIAL_OPTIONS,
+  ...REGIMEN_ADDITIONAL_OPTIONS
+];
+
+const INSURERS_BY_REGIMEN: Record<string, string[]> = {
+  "Contributivo": [
+    "Nueva EPS", "Salud Total", "Sura", "EPS Sanitas", "Famisanar", "Aliansalud", "Compensar", "Salud Mía", "SOS (Servicio Occidental de Salud)"
+  ],
+  "Subsidiado": [
+    "Capital Salud", "Asmet Salud", "Emssanar", "Cajacopi Atlántico", "Capresoca", "Comfachocó", "Comfaoriente", "EPS Familiar de Colombia"
+  ],
+  "EPS Indígenas (EPSI)": [
+    "Dusakawi", "Anas Wayuu", "Mallamas", "Pijaos Salud", "Asociación Indígena del Cauca (AIC)"
+  ]
+};
 
 export function Waitlist() {
   const { t } = useTranslation();
@@ -71,6 +113,24 @@ export function Waitlist() {
   const [candidates, setCandidates] = useState<Patient[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
   const [loading, setLoading] = useState(true);
+
+  const calculateAgeFromDob = (dobString: string): number | string => {
+    if (!dobString) return "";
+    try {
+      const birthDate = new Date(dobString);
+      if (isNaN(birthDate.getTime())) return "";
+      const today = new Date();
+      let age = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        age--;
+      }
+      return age;
+    } catch (e) {
+      return "";
+    }
+  };
+
   const [activeTab, setActiveTab] = useState("active");
   const [csvOpen, setCsvOpen] = useState(false);
   
@@ -135,12 +195,13 @@ export function Waitlist() {
       // Mapping logic for waitlist candidates based on the specific clinical headers provided
       const mappedNewCandidates = objects.filter(obj => obj['NOMBRES Y APELLIDOS'] && obj['DOCUMENTO']).map((obj, idx) => {
         const isInactive = !!obj['FECHA DE INACTIVACION'] || obj['Estado'] === 'Inactivo';
+        const isTransplanted = obj['Estado'] === 'Trasplantado' || !!obj['FECHA DE TRASPLANTE'];
         
         return {
           id: `SHEETS-${idx}-${Date.now()}`,
           patientId: obj['DOCUMENTO'] || obj['Documento'] || `PX-IMP-${idx}`,
           patientName: obj['NOMBRES Y APELLIDOS'] || obj['Nombre'] || 'Paciente Importado',
-          status: isInactive ? 'Inactivo' : (obj['FECHA DE INGRESO A LA LISTA'] ? 'Activo' : 'Evaluación'),
+          status: isTransplanted ? 'Trasplantado' : (isInactive ? 'Inactivo' : (obj['FECHA DE INGRESO A LA LISTA'] ? 'Activo' : 'Evaluación')),
           bloodType: obj['RH'] || 'O+',
           cpra: parseInt(obj['PRA CUANTITATIVO'] || obj['PRA'] || '0'),
           waitTimeDays: parseInt(obj['Días en Espera'] || obj['Días'] || '0'),
@@ -148,7 +209,8 @@ export function Waitlist() {
           insurer: obj['ASEGURADOR'] || 'N/A',
           regional: obj['REGIONAL'] || 'N/A',
           entryDate: obj['FECHA DE INGRESO A LA LISTA'],
-          dialysisStart: obj['FECHA DE INICIO DE DIALISIS'],
+          dialysis: isTransplanted ? 'No aplica' : (obj['DIALISIS'] || obj['DialiSiS'] || 'Activo'),
+          dialysisStart: isTransplanted ? null : obj['FECHA DE INICIO DE DIALISIS'],
           inactiveReason: obj['OBSERVACIONES DE LA ULTIMA CONSULTA']?.includes('Inactiv') ? obj['OBSERVACIONES DE LA ULTIMA CONSULTA'] : '',
           hla: {
             a1: obj['A'] || '',
@@ -194,19 +256,18 @@ export function Waitlist() {
   };
 
   const getStatusBadge = (status: string) => {
-    switch (status) {
-      case 'Active':
-      case 'Activo':
-        return <Badge className="bg-green-100 text-green-800 hover:bg-green-100">{t('common.active')}</Badge>;
-      case 'Inactive':
-      case 'Inactivo':
-        return <Badge variant="destructive">{t('common.inactive')}</Badge>;
-      case 'Evaluation':
-      case 'Evaluación':
-        return <Badge variant="outline" className="bg-amber-100 text-amber-800 hover:bg-amber-100">{t('waitlist.evaluation')}</Badge>;
-      default:
-        return <Badge variant="secondary">{status}</Badge>;
-    }
+    const rawStatus = status || "";
+    const isTransplanted = rawStatus.includes("POST_TRANSPLANT") || rawStatus.includes("Trasplantado") || rawStatus.includes("Transplanted");
+    const isActive = rawStatus === 'Active' || rawStatus === 'Activo' || rawStatus === 'WAITLIST_ACTIVE' || rawStatus === 'ACTIVE_WAITLIST';
+    const isInactive = rawStatus === 'Inactive' || rawStatus === 'Inactivo' || rawStatus.includes("INACTIVE");
+    const isEval = rawStatus === 'Evaluation' || rawStatus === 'Evaluación' || rawStatus.includes("EVALUATION");
+
+    if (isTransplanted) return <Badge className="bg-emerald-100 text-emerald-800 border-emerald-200">{t('patients.status_values.POST_TRANSPLANT')}</Badge>;
+    if (isActive) return <Badge className="bg-green-100 text-green-800 border-green-200">{t('common.active')}</Badge>;
+    if (isInactive) return <Badge variant="destructive">{t('common.inactive')}</Badge>;
+    if (isEval) return <Badge variant="outline" className="bg-amber-100 text-amber-800 border-amber-200">{t('waitlist.evaluation')}</Badge>;
+
+    return <Badge variant="secondary">{t(`patients.status_values.${rawStatus}`, rawStatus)}</Badge>;
   };
 
   const getClearanceBadge = (status: string) => {
@@ -318,9 +379,9 @@ export function Waitlist() {
     .filter(c => {
       const searchStr = searchTerm.toLowerCase();
       return (
-        c.patientName?.toLowerCase().includes(searchStr) ||
-        c.patientId?.toLowerCase().includes(searchStr) ||
-        c.regional?.toLowerCase().includes(searchStr)
+        (c.patientName || "").toLowerCase().includes(searchStr) ||
+        (c.patientId || "").toLowerCase().includes(searchStr) ||
+        (c.regional || "").toLowerCase().includes(searchStr)
       );
     })
     .sort((a, b) => {
@@ -442,7 +503,7 @@ export function Waitlist() {
 
   const SortHeader = ({ label, sortKey, className }: { label: string, sortKey: string, className?: string }) => (
     <TableHead 
-      className={`cursor-pointer hover:bg-muted/50 transition-colors ${className || ''}`}
+      className={`cursor-pointer hover:bg-muted/50 transition-colors text-xs font-semibold text-muted-foreground tracking-wide ${className || ''}`}
       onClick={() => handleSort(sortKey)}
     >
       <div className="flex items-center gap-1">
@@ -503,7 +564,15 @@ export function Waitlist() {
       case 'medicalBoardDate': return <TableCell key={col.id} className="text-xs">{cand.medicalBoardDate || '---'}</TableCell>;
       case 'historySummary': return <TableCell key={col.id} className="text-xs max-w-xs truncate" title={cand.historySummary}>{cand.historySummary || '---'}</TableCell>;
       case 'regional': return <TableCell key={col.id} className="text-xs">{cand.regional || '---'}</TableCell>;
-      case 'entryDate': return <TableCell key={col.id} className="text-xs">{cand.entryDate || '---'}</TableCell>;
+      case 'entryDate': return (
+        <TableCell key={col.id} className="text-xs">
+          {cand.status === 'Evaluación' || cand.status === 'Evaluation' ? (
+            <span className="text-blue-600 font-medium italic">{t('waitlist.evaluation')}</span>
+          ) : (
+            cand.entryDate || '---'
+          )}
+        </TableCell>
+      );
       case 'resident': return <TableCell key={col.id} className="text-xs">{cand.resident || '---'}</TableCell>;
       case 'dialysis': return <TableCell key={col.id} className="text-xs">{cand.dialysis || '---'}</TableCell>;
       case 'studyDate': return <TableCell key={col.id} className="text-xs">{cand.studyDate || '---'}</TableCell>;
@@ -517,6 +586,62 @@ export function Waitlist() {
       case 'advanceDirectives': return <TableCell key={col.id} className="text-xs">{cand.advanceDirectives || '---'}</TableCell>;
       case 'lastConsultObs': return <TableCell key={col.id} className="text-xs max-w-xs truncate" title={cand.lastConsultObs}>{cand.lastConsultObs || '---'}</TableCell>;
       default: return <TableCell key={col.id} />;
+    }
+  };
+
+  const handleExportTxt = () => {
+    const evalPatients = candidates.filter(c => c.status === 'Evaluación' || c.status === 'Evaluation');
+    let content = "LISTA DE PACIENTES EN EVALUACIÓN PRE-TRASPLANTE\n";
+    content += "Generado el: " + new Date().toLocaleString() + "\n\n";
+    content += "PACIENTE | DOCUMENTO | REGIONAL | REGIMEN | TIPO SANGRE | cPRA | FECHA ESTUDIO\n";
+    content += "--------------------------------------------------------------------------------\n";
+    
+    evalPatients.forEach(p => {
+      content += `${p.patientName} | ${p.patientId} | ${p.regional || 'N/A'} | ${p.regimen || 'N/A'} | ${p.bloodType}${p.rh || ''} | ${p.cpra || 0}% | ${p.studyDate || 'N/A'}\n`;
+    });
+
+    const blob = new Blob([content], { type: 'text/plain' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `lista_evaluacion_${new Date().toISOString().split('T')[0]}.txt`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  const handleExportPdf = () => {
+    try {
+      const doc = new jsPDF();
+      const evalPatients = candidates.filter(c => c.status === 'Evaluación' || c.status === 'Evaluation');
+      
+      doc.setFontSize(16);
+      doc.text("Lista de Pacientes en Evaluación Pre-Trasplante", 14, 15);
+      doc.setFontSize(10);
+      doc.text(`Fecha de generación: ${new Date().toLocaleString()}`, 14, 22);
+      
+      const tableData = evalPatients.map(p => [
+        p.patientName,
+        p.patientId,
+        p.regional || 'N/A',
+        p.bloodType + (p.rh || ''),
+        (p.cpra || 0) + '%',
+        p.studyDate || 'N/A'
+      ]);
+      
+      autoTable(doc, {
+        head: [['Paciente', 'Documento', 'Regional', 'Grupo', 'cPRA', 'Fecha Estudio']],
+        body: tableData,
+        startY: 30,
+        styles: { fontSize: 8 },
+        headStyles: { fillColor: [41, 128, 185], textColor: 255 },
+      });
+      
+      doc.save(`lista_evaluacion_${new Date().toISOString().split('T')[0]}.pdf`);
+    } catch (err) {
+      console.error("PDF Export Error:", err);
+      alert("Error al generar el PDF. Por favor, intente de nuevo.");
     }
   };
 
@@ -559,7 +684,14 @@ export function Waitlist() {
                     
                     <div className="grid grid-cols-2 gap-4">
                       <div className="space-y-2 col-span-2">
-                        <Label>{t('patients.names')}</Label>
+                        <div className="flex justify-between items-end">
+                          <Label>{t('patients.names')}</Label>
+                          {newPatient.dob && (
+                             <span className="text-[10px] font-bold text-indigo-600 bg-indigo-50 px-2 py-0.5 rounded-full border border-indigo-100">
+                               ADULTO: {calculateAgeFromDob(newPatient.dob)} AÑOS
+                             </span>
+                          )}
+                        </div>
                         <Input placeholder="Ej. Garcia, Juan" value={newPatient.patientName} onChange={e => setNewPatient({...newPatient, patientName: e.target.value})} />
                       </div>
                       <div className="space-y-2">
@@ -571,22 +703,90 @@ export function Waitlist() {
                          <Input type="date" value={newPatient.dob} onChange={e => setNewPatient({...newPatient, dob: e.target.value})} />
                       </div>
                       <div className="space-y-2">
-                         <Label>{t('patients.phone')}</Label>
-                         <Input value={newPatient.phone} onChange={e => setNewPatient({...newPatient, phone: e.target.value})} />
-                      </div>
-                      <div className="space-y-2">
                          <Label>{t('patients.regimen')}</Label>
-                         <Select value={newPatient.regimen} onValueChange={v => setNewPatient({...newPatient, regimen: v})}>
-                           <SelectTrigger><SelectValue placeholder="Seleccionar..." /></SelectTrigger>
-                           <SelectContent>
-                             <SelectItem value="Contributivo">Contributivo</SelectItem>
-                             <SelectItem value="Subsidiado">Subsidiado</SelectItem>
-                           </SelectContent>
+                         <Select 
+                           value={ALL_REGIMEN_VALUES.includes(newPatient.regimen) ? newPatient.regimen : (newPatient.regimen ? "Otro" : "")} 
+                           onValueChange={v => {
+                             if (v === "Otro") {
+                               setNewPatient({...newPatient, regimen: ""});
+                             } else {
+                               setNewPatient({...newPatient, regimen: v});
+                             }
+                           }}
+                         >
+                            <SelectTrigger><SelectValue placeholder="Seleccionar..." /></SelectTrigger>
+                            <SelectContent>
+                             <SelectGroup>
+                               {REGIMEN_MAIN_OPTIONS.map(opt => (
+                                 <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                               ))}
+                             </SelectGroup>
+                             <SelectSeparator />
+                             <SelectGroup>
+                               <SelectLabel>Regímenes de Excepción o Especiales</SelectLabel>
+                               {REGIMEN_SPECIAL_OPTIONS.map(opt => (
+                                 <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                               ))}
+                             </SelectGroup>
+                             <SelectSeparator />
+                             <SelectGroup>
+                               {REGIMEN_ADDITIONAL_OPTIONS.map(opt => (
+                                 <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                               ))}
+                             </SelectGroup>
+                             <SelectSeparator />
+                             <SelectItem value="Otro">Otro (Especificar...)</SelectItem>
+                            </SelectContent>
                          </Select>
+                         {(!ALL_REGIMEN_VALUES.includes(newPatient.regimen) || (newPatient.regimen === "" && !ALL_REGIMEN_VALUES.includes(newPatient.regimen))) && (
+                           <Input 
+                             className="mt-2" 
+                             placeholder="Especifique el régimen..." 
+                             value={newPatient.regimen || ""} 
+                             onChange={e => setNewPatient({ ...newPatient, regimen: e.target.value })} 
+                           />
+                         )}
                       </div>
                       <div className="space-y-2">
                         <Label>{t('patients.insurer')}</Label>
-                        <Input placeholder="Ej. EPS Sura" value={newPatient.insurer} onChange={e => setNewPatient({...newPatient, insurer: e.target.value})} />
+                        {INSURERS_BY_REGIMEN[newPatient.regimen] ? (
+                          <div className="space-y-2">
+                            <Select 
+                              value={INSURERS_BY_REGIMEN[newPatient.regimen].includes(newPatient.insurer) ? newPatient.insurer : (newPatient.insurer ? "Otro" : "")} 
+                              onValueChange={(val) => {
+                                if (val === "Otro") {
+                                  setNewPatient({...newPatient, insurer: ""});
+                                } else {
+                                  setNewPatient({...newPatient, insurer: val});
+                                }
+                              }}
+                            >
+                              <SelectTrigger className="w-full">
+                                <SelectValue placeholder="Seleccione asegurador..." />
+                              </SelectTrigger>
+                              <SelectContent>
+                                {INSURERS_BY_REGIMEN[newPatient.regimen].map(eps => (
+                                  <SelectItem key={eps} value={eps}>{eps}</SelectItem>
+                                ))}
+                                <SelectSeparator />
+                                <SelectItem value="Otro">Otro (Especificar...)</SelectItem>
+                              </SelectContent>
+                            </Select>
+                            {(!INSURERS_BY_REGIMEN[newPatient.regimen].includes(newPatient.insurer) || newPatient.insurer === "") && (
+                              <Input 
+                                placeholder="Nombre del Asegurador..." 
+                                value={newPatient.insurer || ""} 
+                                onChange={e => setNewPatient({ ...newPatient, insurer: e.target.value })} 
+                              />
+                            )}
+                          </div>
+                        ) : (
+                          <Input placeholder="Ej. EPS Sura" value={newPatient.insurer} onChange={e => setNewPatient({...newPatient, insurer: e.target.value})} />
+                        )}
+                      </div>
+                      <div className="space-y-2">
+                        <Label>{t('patients.phone')}</Label>
+                        <Input value={newPatient.phone} onChange={e => setNewPatient({...newPatient, phone: e.target.value})} />
                       </div>
                       <div className="space-y-2">
                         <Label>{t('patients.covid_vaccine_date')}</Label>
@@ -623,7 +823,7 @@ export function Waitlist() {
                           <Input value={newPatient.rh} onChange={e => setNewPatient({...newPatient, rh: e.target.value})} />
                         </div>
                         <div className="space-y-2">
-                          <Label>PRA Quant.</Label>
+                          <Label>PRA Cuantitativo (cPRA %)</Label>
                           <Input value={newPatient.praQuantitative} onChange={e => setNewPatient({...newPatient, praQuantitative: e.target.value})} />
                         </div>
                         <div className="space-y-2">
@@ -641,8 +841,11 @@ export function Waitlist() {
                       </div>
 
                       <div className="space-y-4">
-                         <Label className="text-xs font-bold text-muted-foreground uppercase">{t('evaluation.immunology_hla')}</Label>
-                         <div className="grid grid-cols-1 gap-3 bg-muted/30 p-4 rounded-lg border">
+                         <HLAInput 
+                           value={(newPatient.hla || { a1: "", a2: "", b1: "", b2: "", c1: "", c2: "", dr1: "", dr2: "", dq1: "", dq2: "" }) as any} 
+                           onChange={(hla) => setNewPatient({ ...newPatient, hla })} 
+                         />
+
                             {[
                               { label: "HLA A", key1: "a1", key2: "a2" },
                               { label: "HLA B", key1: "b1", key2: "b2" },
@@ -656,7 +859,6 @@ export function Waitlist() {
                                 <Input className="h-8 text-xs" placeholder="2" value={(newPatient.hla as any)?.[pair.key2]} onChange={e => setNewPatient({...newPatient, hla: {...newPatient.hla!, [pair.key2]: e.target.value}})} />
                               </div>
                             ))}
-                         </div>
                       </div>
                     </div>
                   </div>
@@ -674,7 +876,20 @@ export function Waitlist() {
                           <Sparkles className="h-3.5 w-3.5 text-indigo-500" />
                           Estado Inicial del Paciente
                         </Label>
-                        <Select value={newPatient.status} onValueChange={v => setNewPatient({...newPatient, status: v})}>
+                        <Select 
+                          value={newPatient.status} 
+                          onValueChange={v => {
+                            const updates: any = { status: v };
+                            if (v === "Trasplantado") {
+                              updates.dialysis = "No aplica";
+                              updates.dialysisStatus = false;
+                              updates.dialysisStartDate = "";
+                            } else {
+                              updates.dialysis = "Activo";
+                            }
+                            setNewPatient({...newPatient, ...updates});
+                          }}
+                        >
                           <SelectTrigger className="bg-white border-indigo-200 text-xs"><SelectValue placeholder="Evaluación" /></SelectTrigger>
                           <SelectContent>
                             <SelectItem value="Evaluación">Evaluación (Iniciar Estudio Pretrasplante)</SelectItem>
@@ -699,17 +914,38 @@ export function Waitlist() {
 
                       <div className="space-y-2 animate-in fade-in duration-200">
                         <Label>{t('patients.dialysis')}</Label>
-                        <Select value={newPatient.dialysis} onValueChange={v => setNewPatient({...newPatient, dialysis: v})}>
-                          <SelectTrigger><SelectValue placeholder="No" /></SelectTrigger>
+                        <Select 
+                          value={newPatient.dialysis} 
+                          onValueChange={v => {
+                            const updates: any = { dialysis: v, dialysisStatus: v === "Activo" };
+                            if (v === "Nefroprotección" || v === "No aplica") {
+                              updates.dialysisStartDate = "";
+                            }
+                            setNewPatient({...newPatient, ...updates});
+                          }}
+                          disabled={newPatient.status === "Trasplantado"}
+                        >
+                          <SelectTrigger className="bg-white"><SelectValue placeholder="Activo" /></SelectTrigger>
                           <SelectContent>
-                            <SelectItem value="SÍ">Sí</SelectItem>
-                            <SelectItem value="NO">No</SelectItem>
+                            {newPatient.status === "Trasplantado" ? (
+                              <SelectItem value="No aplica">{t('appointments.dialysis_na')}</SelectItem>
+                            ) : (
+                              <>
+                                <SelectItem value="Activo">{t('appointments.dialysis_active')}</SelectItem>
+                                <SelectItem value="Nefroprotección">{t('appointments.dialysis_nephroprotection')}</SelectItem>
+                              </>
+                            )}
                           </SelectContent>
                         </Select>
                       </div>
                       <div className="space-y-2">
                          <Label>{t('patients.dialysis_start_date')}</Label>
-                         <Input type="date" value={newPatient.dialysisStartDate} onChange={e => setNewPatient({...newPatient, dialysisStartDate: e.target.value})} />
+                         <Input 
+                           type="date" 
+                           value={newPatient.dialysisStartDate} 
+                           onChange={e => setNewPatient({...newPatient, dialysisStartDate: e.target.value})} 
+                           disabled={newPatient.dialysis === "Nefroprotección" || newPatient.dialysis === "No aplica" || newPatient.status === "Trasplantado"}
+                         />
                       </div>
                       <div className="space-y-2">
                          <Label>{t('patients.entry_date')}</Label>
@@ -891,16 +1127,15 @@ export function Waitlist() {
       </div>
 
       <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-4">
-        <div className="flex items-center justify-between">
-          <TabsList>
+        <div className="flex items-center justify-between border-b pb-1">
+          <TabsList variant="line">
             <TabsTrigger value="evaluation">En Estudio</TabsTrigger>
             <TabsTrigger value="active">{t('evaluation.active_list')}</TabsTrigger>
             <TabsTrigger value="inactive">{t('evaluation.inactive_list')}</TabsTrigger>
-            <TabsTrigger value="transplanted">Trasplantados</TabsTrigger>
           </TabsList>
  
           <div className="flex items-center gap-2">
-            {activeTab === 'active' && (
+            {(activeTab === 'active' || activeTab === 'evaluation') && (
               <ColumnManager 
                 defaultColumns={DEFAULT_ACTIVE_COLUMNS} 
                 storageKey="waitlist_active_columns" 
@@ -925,69 +1160,39 @@ export function Waitlist() {
         </div>
  
         <TabsContent value="evaluation" className="space-y-4">
+          <div className="flex justify-end gap-2 px-1">
+            <Button variant="outline" size="sm" onClick={handleExportTxt} className="flex items-center gap-2">
+              <Download className="h-3.5 w-3.5" />
+              Exportar TXT
+            </Button>
+            <Button variant="outline" size="sm" onClick={handleExportPdf} className="flex items-center gap-2 border-primary/20 hover:bg-primary/5">
+              <FileDown className="h-3.5 w-3.5 text-primary" />
+              Exportar PDF
+            </Button>
+          </div>
           <Card>
             <CardContent className="p-0">
               <div className="rounded-md border overflow-x-auto">
-                <Table>
+                <Table className="whitespace-nowrap min-w-max">
                   <TableHeader>
-                    <TableRow>
-                      <SortHeader label={t('waitlist.patient')} sortKey="patientName" />
-                      <SortHeader label={`${t('evaluation.regional')} / ${t('patients.regimen')}`} sortKey="regional" />
-                      <SortHeader label={t('waitlist.blood_type')} sortKey="bloodType" />
-                      <SortHeader label={t('waitlist.cpra')} sortKey="cpra" />
-                      <SortHeader label={t('patients.study_date')} sortKey="studyDate" />
-                      <TableHead>{t('waitlist.clearances')}</TableHead>
-                      <TableHead className="text-right">{t('waitlist.actions')}</TableHead>
+                    <TableRow className="bg-muted/50 hover:bg-muted/50">
+                      {visibleColumns.map((col) => {
+                        const isPatientName = col.id === 'patientName';
+                        const stickyClass = isPatientName ? 'sticky left-0 bg-background z-20 border-r shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]' : '';
+                        return col.disableSort ? (
+                          <TableHead key={col.id} className={`text-xs font-semibold text-muted-foreground tracking-wide ${stickyClass}`}>{col.label}</TableHead>
+                        ) : (
+                          <SortHeader key={col.id} label={col.label} sortKey={col.sortKey || col.id} className={stickyClass} />
+                        );
+                      })}
+                      <TableHead className="text-right text-xs font-semibold text-muted-foreground tracking-wide sticky right-0 bg-background">{t('waitlist.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
                     {sortedAndFilteredCandidates.filter(c => c.status === 'Evaluación' || c.status === 'Evaluation').map((cand) => (
                       <TableRow key={cand.id}>
-                        <TableCell>
-                          <div className="flex items-center gap-2">
-                             {cand.retransplant && <Badge variant="outline" className="bg-amber-100 text-amber-800 border-amber-200">RE-TX</Badge>}
-                             <div className="font-medium">
-                               <Link to={`/patients/${cand.patientId}`} className="hover:underline text-primary">
-                                 {cand.patientName}
-                               </Link>
-                             </div>
-                             {(cand.alerts && cand.alerts.length > 0) && (
-                               <div className="flex gap-1">
-                                 {cand.alerts.map((alert: any) => (
-                                   <Badge key={alert.id} variant="destructive" className="h-5 px-1.5 text-[9px] animate-pulse">
-                                     <AlertCircle className="h-3 w-3 mr-0.5" />
-                                     {alert.title}
-                                   </Badge>
-                                 ))}
-                               </div>
-                             )}
-                          </div>
-                          <div className="text-[10px] text-muted-foreground font-mono">{cand.patientId}</div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm">{cand.regional}</div>
-                          <div className="text-[10px] text-muted-foreground">{cand.regimen}</div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="font-mono">{cand.bloodType}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex flex-col">
-                            <span className="font-mono text-sm">{cand.cpra || 0}%</span>
-                            <span className="text-[9px] text-muted-foreground">cPRA</span>
-                          </div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-xs">{cand.studyDate || '---'}</div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="flex gap-1">
-                            <div className={`h-2.5 w-2.5 rounded-full ${getClearanceColor(cand.clearances?.cardio)}`} title="Cardio" />
-                            <div className={`h-2.5 w-2.5 rounded-full ${getClearanceColor(cand.clearances?.infectious)}`} title="Infectious" />
-                            <div className={`h-2.5 w-2.5 rounded-full ${getClearanceColor(cand.clearances?.psych)}`} title="Psych" />
-                          </div>
-                        </TableCell>
-                        <TableCell className="text-right">
+                        {visibleColumns.map((col) => renderActiveCell(col, cand))}
+                        <TableCell className="text-right sticky right-0 bg-background border-l">
                           <Button variant="ghost" size="sm" nativeButton={false} render={<Link to={`/patients/${cand.patientId}`} />}>
                             {t('waitlist.manage')}
                           </Button>
@@ -1007,17 +1212,17 @@ export function Waitlist() {
               <div className="rounded-md border overflow-x-auto">
                 <Table className="whitespace-nowrap min-w-max">
                   <TableHeader>
-                    <TableRow>
+                    <TableRow className="bg-muted/50 hover:bg-muted/50">
                       {visibleColumns.map((col) => {
                         const isPatientName = col.id === 'patientName';
                         const stickyClass = isPatientName ? 'sticky left-0 bg-background z-20 border-r shadow-[2px_0_5px_-2px_rgba(0,0,0,0.1)]' : '';
                         return col.disableSort ? (
-                          <TableHead key={col.id} className={stickyClass}>{col.label}</TableHead>
+                          <TableHead key={col.id} className={`text-xs font-semibold text-muted-foreground tracking-wide ${stickyClass}`}>{col.label}</TableHead>
                         ) : (
                           <SortHeader key={col.id} label={col.label} sortKey={col.sortKey || col.id} className={stickyClass} />
                         );
                       })}
-                      <TableHead className="text-right sticky right-0 bg-background">{t('waitlist.actions')}</TableHead>
+                      <TableHead className="text-right text-xs font-semibold text-muted-foreground tracking-wide sticky right-0 bg-background">{t('waitlist.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1044,12 +1249,12 @@ export function Waitlist() {
               <div className="rounded-md border overflow-x-auto">
                 <Table>
                   <TableHeader>
-                    <TableRow>
+                    <TableRow className="bg-muted/50 hover:bg-muted/50">
                       <SortHeader label={t('waitlist.patient')} sortKey="patientName" />
-                      <TableHead>{t('evaluation.inactive_reason')}</TableHead>
+                      <TableHead className="text-xs font-semibold text-muted-foreground tracking-wide">{t('evaluation.inactive_reason')}</TableHead>
                       <SortHeader label={t('waitlist.blood_type')} sortKey="bloodType" />
                       <SortHeader label={t('evaluation.regional')} sortKey="regional" />
-                      <TableHead className="text-right">{t('waitlist.actions')}</TableHead>
+                      <TableHead className="text-right text-xs font-semibold text-muted-foreground tracking-wide">{t('waitlist.actions')}</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
@@ -1077,55 +1282,6 @@ export function Waitlist() {
                         <TableCell className="text-right">
                           <Button variant="outline" size="sm" nativeButton={false} render={<Link to={`/patients/${cand.patientId}`} />}>
                             {t('evaluation.modify_status')}
-                          </Button>
-                        </TableCell>
-                      </TableRow>
-                    ))}
-                  </TableBody>
-                </Table>
-              </div>
-            </CardContent>
-          </Card>
-        </TabsContent>
-
-        <TabsContent value="transplanted" className="space-y-4">
-          <Card>
-            <CardContent className="p-0">
-              <div className="rounded-md border overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <SortHeader label={t('waitlist.patient')} sortKey="patientName" />
-                      <SortHeader label={`${t('evaluation.regional')} / ${t('patients.regimen')}`} sortKey="regional" />
-                      <SortHeader label={t('waitlist.blood_type')} sortKey="bloodType" />
-                      <TableHead>Fecha de Trasplante</TableHead>
-                      <TableHead className="text-right">{t('waitlist.actions')}</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {sortedAndFilteredCandidates.filter(c => c.status === 'Trasplantado' || c.status === 'Transplanted').map((cand) => (
-                      <TableRow key={cand.id}>
-                        <TableCell>
-                          <div className="font-medium">
-                            <Link to={`/patients/${cand.patientId}`} className="hover:underline text-primary">
-                              {cand.patientName}
-                            </Link>
-                          </div>
-                          <div className="text-[10px] text-muted-foreground font-mono">{cand.patientId}</div>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-sm">{cand.regional}</div>
-                          <div className="text-[10px] text-muted-foreground">{cand.regimen}</div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant="outline" className="font-mono">{cand.bloodType}</Badge>
-                        </TableCell>
-                        <TableCell>
-                          <div className="text-xs font-mono">{cand.entryDate || cand.studyDate || '---'}</div>
-                        </TableCell>
-                        <TableCell className="text-right">
-                          <Button variant="outline" size="sm" nativeButton={false} render={<Link to={`/patients/${cand.patientId}`} />}>
-                            Ver Seguimiento
                           </Button>
                         </TableCell>
                       </TableRow>

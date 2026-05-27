@@ -119,11 +119,13 @@ export function LabMonitoring() {
       </div>
 
       <Tabs defaultValue="alerts" className="w-full">
-        <TabsList>
-          <TabsTrigger value="alerts">{t('labs.active_alerts')}</TabsTrigger>
-          <TabsTrigger value="trends">{t('labs.longitudinal_trends')}</TabsTrigger>
-        </TabsList>
-        <TabsContent value="alerts" className="pt-4">
+        <div className="border-b mb-4 pb-1">
+          <TabsList variant="line">
+            <TabsTrigger value="alerts">{t('labs.active_alerts')}</TabsTrigger>
+            <TabsTrigger value="trends">{t('labs.longitudinal_trends')}</TabsTrigger>
+          </TabsList>
+        </div>
+        <TabsContent value="alerts" className="pt-0">
           <Card>
             <CardHeader>
               <CardTitle>{t('labs.abnormal_lab_alerts')}</CardTitle>

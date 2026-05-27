@@ -1,31 +1,41 @@
-import { useState, useEffect, FormEvent } from "react";
-import { useParams, Link } from "react-router-dom";
+import { useState, useEffect, useRef, FormEvent } from "react";
+import { useParams, Link, useNavigate } from "react-router-dom";
 import { useTranslation } from "react-i18next";
 import { ArrowLeft, Edit, Activity, CalendarDays, FlaskConical, Stethoscope, AlertTriangle, Save, Loader2, History, Plus, Trash2, X, CheckCircle, Clock, Users, FileText, Mail } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { cn } from "@/lib/utils";
+import { useAuth } from "@/contexts/AuthContext";
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Input } from "@/components/ui/input";
 import { Label } from "@/components/ui/label";
 import { Textarea } from "@/components/ui/textarea";
-import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Select, SelectContent, SelectGroup, SelectItem, SelectLabel, SelectSeparator, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { sendEmail } from "@/services/gmailService";
 import { googleSignIn, getAccessToken } from "@/services/auth";
 import { PreTransplantStudy } from "./PreTransplantStudy";
 
+import { db } from "@/lib/firebase";
+import { doc, getDoc, collection, getDocs, orderBy, query, updateDoc, serverTimestamp, addDoc } from "firebase/firestore";
+
 import { Patient as PatientDetails, PatientTimelineEvent } from "@/types";
+import { HLAInput } from "./HLAInput";
 
 export function PatientDetail() {
   const { id } = useParams<{ id: string }>();
+  const navigate = useNavigate();
   const { t } = useTranslation();
+  const { role } = useAuth();
   const [patient, setPatient] = useState<PatientDetails | null>(null);
   const [timeline, setTimeline] = useState<PatientTimelineEvent[]>([]);
   const [profile, setProfile] = useState<any>(null);
   const [history, setHistory] = useState<any[]>([]);
   const [alerts, setAlerts] = useState<any[]>([]);
   const [loading, setLoading] = useState(true);
+  const [showFloatingPill, setShowFloatingPill] = useState(false);
+  const sentinelRef = useRef<HTMLDivElement>(null);
 
   // Edit State
   const [editSection, setEditSection] = useState<string | null>(null);
@@ -33,10 +43,94 @@ export function PatientDetail() {
   const [editReason, setEditReason] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [isSendingEmail, setIsSendingEmail] = useState(false);
+  const [isHistoryDialogOpen, setIsHistoryDialogOpen] = useState(false);
+  const [newEventData, setNewEventData] = useState({
+    title: "",
+    description: "",
+    date: new Date().toISOString().split('T')[0],
+    type: "CLINICAL",
+    severity: "normal" as "normal" | "warning" | "critical",
+    isHistorical: false
+  });
+
+  const calculateAgeFromDob = (dobString: string) => {
+    if (!dobString) return "";
+    try {
+      const birthDate = new Date(dobString);
+      if (isNaN(birthDate.getTime())) return "";
+      const today = new Date();
+      let age = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        age--;
+      }
+      return age;
+    } catch (e) {
+      return "";
+    }
+  };
+
+  const REGIMEN_MAIN_OPTIONS = [
+    "Contributivo",
+    "Subsidiado",
+    "EPS Indígenas (EPSI)"
+  ];
+
+  const REGIMEN_SPECIAL_OPTIONS = [
+    "Policía Nacional",
+    "Fuerzas Militares",
+    "Magisterio – Fomag",
+    "Ecopetrol",
+    "Universidades"
+  ];
+
+  const REGIMEN_ADDITIONAL_OPTIONS = [
+    "Prepagada",
+    "Póliza",
+    "Particular",
+    "Particular internacional"
+  ];
+
+  const ALL_REGIMEN_VALUES = [
+    ...REGIMEN_MAIN_OPTIONS,
+    ...REGIMEN_SPECIAL_OPTIONS,
+    ...REGIMEN_ADDITIONAL_OPTIONS
+  ];
+
+  const INSURERS_BY_REGIMEN: Record<string, string[]> = {
+    "Contributivo": [
+      "Nueva EPS", "Salud Total", "Sura", "EPS Sanitas", "Famisanar", "Aliansalud", "Compensar", "Salud Mía", "SOS (Servicio Occidental de Salud)"
+    ],
+    "Subsidiado": [
+      "Capital Salud", "Asmet Salud", "Emssanar", "Cajacopi Atlántico", "Capresoca", "Comfachocó", "Comfaoriente", "EPS Familiar de Colombia"
+    ],
+    "EPS Indígenas (EPSI)": [
+      "Dusakawi", "Anas Wayuu", "Mallamas", "Pijaos Salud", "Asociación Indígena del Cauca (AIC)"
+    ]
+  };
+
+  const ALL_INSURER_VALUES = Object.values(INSURERS_BY_REGIMEN).flat();
 
   useEffect(() => {
     fetchData();
   }, [id]);
+
+  useEffect(() => {
+    if (loading || !sentinelRef.current) return;
+
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        setShowFloatingPill(!entry.isIntersecting);
+      },
+      { 
+        threshold: 0,
+        rootMargin: "-50px 0px 0px 0px"
+      }
+    );
+
+    observer.observe(sentinelRef.current);
+    return () => observer.disconnect();
+  }, [loading, id]);
 
   const handleSendAlertEmail = async (alert: any) => {
     const confirmed = window.confirm(`¿Desea enviar una notificación por correo sobre la alerta "${alert.title}"?`);
@@ -82,30 +176,44 @@ export function PatientDetail() {
   };
 
   const fetchData = async () => {
+    if (!id) return;
     setLoading(true);
     try {
-      const [patientRes, timelineRes, profileRes, historyRes, alertsRes] = await Promise.all([
-        fetch(`/api/patients/${id}`),
-        fetch(`/api/patients/${id}/timeline`),
-        fetch(`/api/patients/${id}/profile`),
-        fetch(`/api/patients/${id}/history`),
-        fetch(`/api/patients/${id}/alerts`)
-      ]);
+      // Use API which handles both Firestore and Mock fallback
+      const resp = await fetch(`/api/patients/${id}/profile`);
+      if (!resp.ok) {
+        throw new Error("Patient not found");
+      }
+      const patientData = await resp.json();
+      setPatient(patientData);
+      setProfile(patientData);
 
-      if (!patientRes.ok) {
-        setPatient(null);
-        setLoading(false);
-        return;
+      // Fetch timeline and history via API too
+      const timelineResp = await fetch(`/api/patients/${id}/timeline`);
+      if (timelineResp.ok) {
+        const timelineData = await timelineResp.json();
+        setTimeline(timelineData.timeline || []);
       }
 
-      setPatient(await patientRes.json());
-      const tl = await timelineRes.json();
-      setTimeline(tl.timeline);
-      setProfile(await profileRes.json());
-      setHistory(await historyRes.json());
-      setAlerts(await alertsRes.json());
+      const historyResp = await fetch(`/api/patients/${id}/history`);
+      if (historyResp.ok) {
+        setHistory(await historyResp.json());
+      }
+      
+      // Alerts can still be Firestore or API, but let's try Firestore first and handle error
+      try {
+        const alertsRef = collection(db, "patients", id, "alerts");
+        const alertsSnap = await getDocs(alertsRef);
+        const aData: any[] = [];
+        alertsSnap.forEach(d => aData.push({ id: d.id, ...d.data() }));
+        setAlerts(aData);
+      } catch (alertErr) {
+        console.warn("Could not fetch alerts from Firestore:", alertErr);
+        setAlerts([]);
+      }
+
     } catch (err) {
-      console.error(err);
+      console.error("Error fetching patient details:", err);
       setPatient(null);
     }
     setLoading(false);
@@ -151,23 +259,120 @@ export function PatientDetail() {
       alert(t('common.provide_reason'));
       return;
     }
+    if (!id || !patient) return;
+
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/patients/${id}/profile/${section}`, {
+      const resp = await fetch(`/api/patients/${id}/profile/${section}`, {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ data: editData, reason: editReason, actor: "Current User" })
+        body: JSON.stringify({
+          data: editData,
+          reason: editReason,
+          actor: "Current User"
+        })
       });
-      if (res.ok) {
-        await fetchData();
-        setEditSection(null);
-        setEditData({});
-        setEditReason("");
+
+      if (!resp.ok) {
+        throw new Error("Failed to update profile");
       }
+
+      await fetchData();
+      setEditSection(null);
+      setEditData({});
+      setEditReason("");
     } catch (e) {
-      console.error(e);
+      console.error("Error saving section:", e);
+      alert("Error al guardar los cambios.");
     }
     setIsSubmitting(false);
+  };
+
+  const handleDeletePatient = async () => {
+    if (!id) return;
+    
+    const confirmed = window.confirm("¿ESTÁ COMPLETAMENTE SEGURO DE ELIMINAR ESTE PACIENTE? Esta acción es irreversible y eliminará todo su historial clínico, alertas y citas.");
+    
+    if (!confirmed) return;
+
+    setIsSubmitting(true);
+    try {
+      const resp = await fetch(`/api/patients/${id}`, {
+        method: "DELETE"
+      });
+
+      if (!resp.ok) throw new Error("Failed to delete patient");
+
+      alert("Paciente eliminado correctamente.");
+      navigate("/patients");
+    } catch (err) {
+      console.error(err);
+      alert("Error al eliminar el paciente.");
+    } finally {
+      setIsSubmitting(false);
+    }
+  };
+
+  const handleAddHistoricalEvent = async () => {
+    if (!id) return;
+    if (!newEventData.title || !newEventData.date) {
+      alert("Por favor complete título y fecha.");
+      return;
+    }
+
+    setIsSubmitting(true);
+    try {
+      const resp = await fetch(`/api/patients/${id}/history`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(newEventData)
+      });
+
+      if (!resp.ok) {
+        const errorData = await resp.json();
+        if (errorData.error === "VALIDATION_ERROR") {
+          const confirmHistorical = window.confirm(`${errorData.message}`);
+          if (confirmHistorical) {
+            // Retry with historical flag
+            const retryResp = await fetch(`/api/patients/${id}/history`, {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ ...newEventData, isHistorical: true })
+            });
+            if (retryResp.ok) {
+               setIsHistoryDialogOpen(false);
+               setNewEventData({
+                 title: "",
+                 description: "",
+                 date: new Date().toISOString().split('T')[0],
+                 type: "CLINICAL",
+                 severity: "normal",
+                 isHistorical: false
+               });
+               fetchData();
+               return;
+            }
+          }
+        }
+        throw new Error(errorData.message || "Failed to add event");
+      }
+
+      setIsHistoryDialogOpen(false);
+      setNewEventData({
+        title: "",
+        description: "",
+        date: new Date().toISOString().split('T')[0],
+        type: "CLINICAL",
+        severity: "normal",
+        isHistorical: false
+      });
+      fetchData();
+    } catch (err: any) {
+      console.error(err);
+      alert(err.message);
+    } finally {
+      setIsSubmitting(false);
+    }
   };
 
   const startEdit = (section: string, data: any) => {
@@ -177,27 +382,74 @@ export function PatientDetail() {
   };
 
   return (
-    <div className="space-y-6">
+    <div className="space-y-6 relative">
+      <div ref={sentinelRef} className="absolute top-0 left-0 w-full h-px pointer-events-none" aria-hidden="true" />
+      {/* Floating Info Pill */}
+      {showFloatingPill && patient && (
+        <div className="fixed top-20 left-1/2 -translate-x-1/2 z-[100] animate-in fade-in slide-in-from-top-4 duration-300">
+          <div className="bg-white/95 backdrop-blur-md border border-primary/20 shadow-2xl rounded-full px-5 py-2.5 flex items-center gap-4 max-w-[95vw]">
+            <div className="flex flex-col min-w-0">
+              <span className="text-sm font-bold text-primary truncate leading-tight">
+                {patient.lastName}, {patient.firstName}
+              </span>
+              <span className="text-[10px] text-muted-foreground font-mono leading-tight">
+                DOC: {patient.patientId || patient.id}
+              </span>
+            </div>
+            
+            <div className="h-8 w-px bg-border/60" />
+            
+            <div className="hidden md:flex flex-col min-w-0">
+              <span className="text-[9px] uppercase font-bold text-muted-foreground leading-tight">
+                Asegurador
+              </span>
+              <span className="text-[11px] font-medium truncate leading-tight max-w-[120px]">
+                {patient.insurer || "---"}
+              </span>
+            </div>
+
+            <Badge 
+              variant={patient.transplantStatus?.includes("POST_TRANSPLANT") ? "default" : "secondary"} 
+              className={cn(
+                "text-[10px] h-7 px-3 whitespace-nowrap font-bold uppercase tracking-wider shadow-sm",
+                patient.transplantStatus?.includes("POST_TRANSPLANT") ? "bg-emerald-600 hover:bg-emerald-700" : 
+                patient.transplantStatus?.includes("WAITLIST") ? "bg-blue-600 hover:bg-blue-700 text-white" : "bg-amber-500 hover:bg-amber-600 text-white"
+              )}
+            >
+              {patient.transplantStatus?.includes("POST_TRANSPLANT") ? "TRASPLANTADO" : 
+               patient.transplantStatus?.includes("WAITLIST") ? "EN LISTA ACTIVO" : "EN EVALUACIÓN"}
+            </Badge>
+          </div>
+        </div>
+      )}
       <div className="flex items-center gap-4">
         <Button variant="outline" size="icon" nativeButton={false} render={<Link to="/patients" />}>
           <ArrowLeft className="h-4 w-4" />
         </Button>
         <div className="flex-1">
           <h2 className="text-2xl font-bold tracking-tight">{patient.lastName}, {patient.firstName}</h2>
-          <p className="text-muted-foreground">{patient.mrn} • {patient.id}</p>
+          <p className="text-muted-foreground">{t('patients.document')}: {patient.patientId || patient.id}</p>
         </div>
-        <Badge variant={patient.transplantStatus.includes("POST_TRANSPLANT") ? "default" : "secondary"} className="text-sm px-3 py-1">
-          {t(`patients.status_values.${patient.transplantStatus}`, patient.transplantStatus.replace(/_/g, " "))}
+        <Badge variant={patient.transplantStatus?.includes("POST_TRANSPLANT") ? "default" : "secondary"} className="text-sm px-3 py-1">
+          {t(`patients.status_values.${patient.transplantStatus}`, (patient.transplantStatus || "").replace(/_/g, " "))}
         </Badge>
+        {role === "SUPER_ADMIN" && (
+          <Button variant="ghost" size="sm" className="text-destructive hover:bg-destructive/10 gap-2 h-9 border border-destructive/20" onClick={handleDeletePatient} disabled={isSubmitting}>
+             {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin" /> : <Trash2 className="h-4 w-4" />}
+             ELIMINAR PACIENTE
+          </Button>
+        )}
       </div>
 
       <Tabs defaultValue="overview" className="w-full">
-        <TabsList className="mb-4">
-          <TabsTrigger value="overview">{t('patients.overview_timeline')}</TabsTrigger>
-          <TabsTrigger value="profile">{t('patients.full_profile')}</TabsTrigger>
-          <TabsTrigger value="evaluation">{t('patients.evaluation_checklist')}</TabsTrigger>
-          <TabsTrigger value="history">{t('patients.edit_history')}</TabsTrigger>
-        </TabsList>
+        <div className="border-b mb-6 pb-1 overflow-x-auto">
+          <TabsList variant="line" className="bg-transparent">
+            <TabsTrigger value="overview">{t('patients.overview_timeline')}</TabsTrigger>
+            <TabsTrigger value="profile">{t('patients.full_profile')}</TabsTrigger>
+            <TabsTrigger value="evaluation">{t('patients.evaluation_checklist')}</TabsTrigger>
+            <TabsTrigger value="history">{t('patients.edit_history')}</TabsTrigger>
+          </TabsList>
+        </div>
 
         <TabsContent value="overview" className="space-y-6">
           {alerts.length > 0 && (
@@ -238,17 +490,35 @@ export function PatientDetail() {
                 <CardHeader className="pb-3">
                   <div className="flex justify-between items-center">
                     <CardTitle className="text-lg">{t('patients.demographics')}</CardTitle>
-                    <Button variant="ghost" size="icon" onClick={() => startEdit("demographics", { patientName: patient.patientName, patientId: profile?.document || patient.patientId || patient.id, dob: profile?.demographics?.dob || profile?.dob || patient.dob, age: profile?.demographics?.age || profile?.age, regimen: profile?.clinical?.regimen || profile?.regimen || patient.regimen, phone: profile?.contact?.phone || profile?.phone || patient.phone, weight: profile?.demographics?.weight || profile?.weight, height: profile?.demographics?.height || profile?.height, insurer: profile?.clinical?.insurer || profile?.insurer || patient.insurer, regional: profile?.clinical?.regional || profile?.regional || patient.regional, resident: profile?.clinical?.resident || profile?.resident, sex: profile?.demographics?.sex || patient.sex })}><Edit className="h-4 w-4" /></Button>
+                    <Button variant="ghost" size="icon" onClick={() => startEdit("demographics", { patientName: patient.patientName, patientId: profile?.document || patient.patientId || patient.id, dob: profile?.demographics?.dob || profile?.dob || patient.dob, age: profile?.demographics?.age || profile?.age, regimen: profile?.clinical?.regimen || profile?.regimen || patient.regimen, phone: profile?.contact?.phone || profile?.phone || patient.phone, phones: patient.phones || [profile?.contact?.phone || patient.phone || ""], email: profile?.contact?.email || profile?.email || patient.email, address: profile?.contact?.address || profile?.address || patient.address, weight: profile?.demographics?.weight || profile?.weight, height: profile?.demographics?.height || profile?.height, insurer: profile?.clinical?.insurer || profile?.insurer || patient.insurer, regional: profile?.clinical?.regional || profile?.regional || patient.regional, resident: profile?.clinical?.resident || profile?.resident, sex: profile?.demographics?.sex || patient.sex })}><Edit className="h-4 w-4" /></Button>
                   </div>
                 </CardHeader>
                 <CardContent className="space-y-4">
                   <div className="grid grid-cols-2 gap-2 text-sm">
+                    <div className="text-muted-foreground">{t('patients.document')}</div>
+                    <div className="font-bold text-primary">{patient.patientId || patient.id}</div>
                     <div className="text-muted-foreground">{t('patients.dob')}</div>
                     <div className="font-medium">{profile?.demographics?.dob || patient.dob}</div>
                     <div className="text-muted-foreground">{t('patients.sex')}</div>
                     <div className="font-medium">{profile?.demographics?.sex || patient.sex}</div>
-                    <div className="text-muted-foreground">{t('patients.phone_primary')}</div>
-                    <div className="font-medium">{profile?.contact?.phone || patient.phone}</div>
+                    <div className="text-muted-foreground">{t('patients.phones') || "Teléfonos"}</div>
+                    <div className="font-medium text-xs flex flex-col gap-0.5">
+                      {patient.phones && patient.phones.length > 0 ? (
+                        patient.phones.map((p, i) => <span key={i}>{p}</span>)
+                      ) : (
+                        <span>{profile?.contact?.phone || patient.phone || "---"}</span>
+                      )}
+                    </div>
+                    <div className="text-muted-foreground">Última Consulta</div>
+                    <div className="font-medium text-xs text-muted-foreground">
+                      {patient.lastConsultDate || "---"}
+                      {patient.lastConsultTime && <span className="ml-1 opacity-70">({patient.lastConsultTime})</span>}
+                    </div>
+                    <div className="text-muted-foreground">Próxima Consulta</div>
+                    <div className="font-medium text-indigo-700">
+                      {patient.nextConsultDate || "---"}
+                      {patient.nextConsultTime && <span className="ml-1 text-[10px] font-normal opacity-80">({patient.nextConsultTime})</span>}
+                    </div>
                     <div className="text-muted-foreground">{t('patients.active_followup')}</div>
                     <div className="font-medium">{patient.activeFollowupStatus ? t('common.yes') : t('common.no')}</div>
                   </div>
@@ -288,7 +558,13 @@ export function PatientDetail() {
                        <div className="text-muted-foreground">{t('waitlist.cpra')}</div>
                        <div className="font-bold text-red-600">{patient.cpra ? `${patient.cpra}%` : "---"}</div>
                        <div className="text-muted-foreground">{t('waitlist.wait_time')}</div>
-                       <div className="font-bold">{patient.waitTimeDays || 0} Días</div>
+                       <div className="font-bold">
+                         {patient.transplantStatus === "PRE_TRANSPLANT_EVALUATION" ? (
+                           <span className="text-blue-600 animate-pulse">En Estudio</span>
+                         ) : (
+                           `${patient.waitTimeDays || 0} Días`
+                         )}
+                       </div>
                        <div className="text-muted-foreground">Listo Trasplante</div>
                        <div className="font-bold text-green-600">{patient.readinessScore ? `${patient.readinessScore}%` : "---"}</div>
                     </div>
@@ -329,9 +605,106 @@ export function PatientDetail() {
             {/* Timeline visualization */}
             <div className="md:col-span-2">
               <Card className="h-full">
-                <CardHeader>
-                  <CardTitle>{t('patients.timeline')}</CardTitle>
-                  <CardDescription>{t('patients.longitudinal_desc')}</CardDescription>
+                <CardHeader className="flex flex-row items-center justify-between pb-2">
+                  <div>
+                    <CardTitle>{t('patients.timeline')}</CardTitle>
+                    <CardDescription>{t('patients.longitudinal_desc')}</CardDescription>
+                  </div>
+                  <Dialog open={isHistoryDialogOpen} onOpenChange={setIsHistoryDialogOpen}>
+                    <DialogTrigger 
+                      render={
+                        <Button size="sm" className="gap-2">
+                          <Plus className="h-4 w-4" />
+                          EVENTO
+                        </Button>
+                      }
+                    />
+                    <DialogContent>
+                      <DialogHeader>
+                        <DialogTitle>Registrar Nuevo Evento Clínico</DialogTitle>
+                        <DialogDescription>
+                          Añada hitos relevantes a la Línea de Vida Clínica del paciente.
+                        </DialogDescription>
+                      </DialogHeader>
+                      <div className="space-y-4 py-4">
+                        <div className="space-y-2">
+                          <Label>Título del Hito</Label>
+                          <Input 
+                            placeholder="Ej: Inicio Diálisis, Infección, Evaluación Junta..." 
+                            value={newEventData.title}
+                            onChange={(e) => setNewEventData({...newEventData, title: e.target.value})}
+                          />
+                        </div>
+                        <div className="grid grid-cols-2 gap-4">
+                          <div className="space-y-2">
+                            <Label>Fecha del Evento</Label>
+                            <Input 
+                              type="date" 
+                              value={newEventData.date}
+                              onChange={(e) => setNewEventData({...newEventData, date: e.target.value})}
+                            />
+                          </div>
+                          <div className="space-y-2">
+                            <Label>Tipo de Evento</Label>
+                            <Select 
+                              value={newEventData.type} 
+                              onValueChange={(v) => setNewEventData({...newEventData, type: v})}
+                            >
+                              <SelectTrigger><SelectValue /></SelectTrigger>
+                              <SelectContent>
+                                <SelectItem value="CLINICAL">Clínico General</SelectItem>
+                                <SelectItem value="DIALYSIS">Diálisis</SelectItem>
+                                <SelectItem value="TRANSPLANT">Trasplante</SelectItem>
+                                <SelectItem value="HOSPITALIZATION">Hospitalización</SelectItem>
+                                <SelectItem value="VACCINATION">Vacunación</SelectItem>
+                              </SelectContent>
+                            </Select>
+                          </div>
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Severidad / Relevancia</Label>
+                          <Select 
+                            value={newEventData.severity} 
+                            onValueChange={(v: any) => setNewEventData({...newEventData, severity: v})}
+                          >
+                            <SelectTrigger><SelectValue /></SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="normal">Normal / Informativo</SelectItem>
+                              <SelectItem value="warning">Importante / Advertencia</SelectItem>
+                              <SelectItem value="critical">Crítico / Alerta</SelectItem>
+                            </SelectContent>
+                          </Select>
+                        </div>
+                        <div className="flex items-center space-x-2 py-2 px-3 bg-blue-50/50 rounded-lg border border-blue-100/50">
+                           <input 
+                             type="checkbox" 
+                             id="isHistorical"
+                             className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+                             checked={newEventData.isHistorical}
+                             onChange={(e) => setNewEventData({...newEventData, isHistorical: e.target.checked})}
+                           />
+                           <Label htmlFor="isHistorical" className="text-xs font-semibold text-blue-800 cursor-pointer">
+                             REGISTRAR COMO ANTECEDENTE HISTÓRICO (Previo al ingreso al programa)
+                           </Label>
+                        </div>
+                        <div className="space-y-2">
+                          <Label>Descripción / Notas</Label>
+                          <Textarea 
+                            placeholder="Detalles adicionales del seguimiento..." 
+                            value={newEventData.description}
+                            onChange={(e) => setNewEventData({...newEventData, description: e.target.value})}
+                          />
+                        </div>
+                      </div>
+                      <DialogFooter>
+                        <Button variant="outline" onClick={() => setIsHistoryDialogOpen(false)}>Cancelar</Button>
+                        <Button onClick={handleAddHistoricalEvent} disabled={isSubmitting}>
+                          {isSubmitting ? <Loader2 className="h-4 w-4 animate-spin mr-2" /> : <Save className="h-4 w-4 mr-2" />}
+                          Guardar en Línea de Vida
+                        </Button>
+                      </DialogFooter>
+                    </DialogContent>
+                  </Dialog>
                 </CardHeader>
                 <CardContent>
                   <div className="space-y-8 relative before:absolute before:inset-0 before:ml-5 before:-translate-x-px md:before:mx-auto md:before:translate-x-0 before:h-full before:w-0.5 before:bg-gradient-to-b before:from-transparent before:via-border before:to-transparent">
@@ -342,7 +715,14 @@ export function PatientDetail() {
                         </div>
                         <div className={`w-[calc(100%-4rem)] md:w-[calc(50%-2.5rem)] p-4 rounded-xl border-l-4 shadow-sm ${getSeverityStyle(event.severity)}`}>
                           <div className="flex items-center justify-between mb-1">
-                            <h4 className="font-bold text-sm tracking-tight">{event.title}</h4>
+                            <div className="flex items-center gap-2">
+                              <h4 className="font-bold text-sm tracking-tight">{event.title}</h4>
+                              {event.isHistorical && (
+                                <Badge variant="outline" className="text-[9px] h-4 px-1 bg-blue-50 text-blue-700 border-blue-200">
+                                  HISTÓRICO
+                                </Badge>
+                              )}
+                            </div>
                             <time className="text-xs text-muted-foreground font-mono">{new Date(event.date).toLocaleDateString()}</time>
                           </div>
                           <p className="text-sm opacity-90">{event.description}</p>
@@ -364,32 +744,42 @@ export function PatientDetail() {
                   <CardTitle>{t('patients.demographics')}</CardTitle>
                 </div>
               </CardHeader>
-              <CardContent className="space-y-4">
-                <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
-                  <div className="text-muted-foreground">{t('patients.names')}</div>
-                  <div className="font-medium">{profile?.names || patient.lastName + ", " + patient.firstName}</div>
-                  <div className="text-muted-foreground">{t('patients.document')}</div>
-                  <div className="font-medium font-mono">{profile?.document || patient.patientId || patient.id}</div>
-                  <div className="text-muted-foreground">{t('patients.dob')}</div>
-                  <div className="font-medium">{profile?.demographics?.dob || profile?.dob || patient.dob}</div>
-                  <div className="text-muted-foreground">{t('patients.age')}</div>
-                  <div className="font-medium">{profile?.demographics?.age || profile?.age}</div>
-                  <div className="text-muted-foreground">{t('patients.phone')}</div>
-                  <div className="font-medium">{profile?.contact?.phone || profile?.phone || patient.phone}</div>
-                  <div className="text-muted-foreground">{t('patients.insurer')}</div>
-                  <div className="font-medium">{profile?.demographics?.insurer || profile?.clinical?.insurer || profile?.insurer || patient.insurer}</div>
-                  <div className="text-muted-foreground">{t('patients.regimen')}</div>
-                  <div className="font-medium">{profile?.demographics?.regimen || profile?.clinical?.regimen || profile?.regimen || patient.regimen}</div>
-                  <div className="text-muted-foreground">{t('patients.regional')}</div>
-                  <div className="font-medium">{profile?.demographics?.regional || profile?.clinical?.regional || profile?.regional || patient.regional}</div>
-                  <div className="text-muted-foreground">{t('patients.resident')}</div>
-                  <div className="font-medium">{profile?.demographics?.resident || profile?.clinical?.resident || profile?.resident}</div>
-                  <div className="text-muted-foreground">{t('patients.weight')}</div>
-                  <div className="font-medium">{profile?.demographics?.weight || profile?.weight} kg</div>
-                  <div className="text-muted-foreground">{t('patients.height')}</div>
-                  <div className="font-medium">{profile?.demographics?.height || profile?.height} cm</div>
-                </div>
-                <Button variant="outline" className="w-full mt-2" size="sm" onClick={() => startEdit("demographics", { patientName: patient.patientName, patientId: profile?.document || patient.patientId || patient.id, dob: profile?.demographics?.dob || profile?.dob || patient.dob, age: profile?.demographics?.age || profile?.age, regimen: profile?.clinical?.regimen || profile?.regimen || patient.regimen, phone: profile?.contact?.phone || profile?.phone || patient.phone, weight: profile?.demographics?.weight || profile?.weight, height: profile?.demographics?.height || profile?.height, insurer: profile?.clinical?.insurer || profile?.insurer || patient.insurer, regional: profile?.clinical?.regional || profile?.regional || patient.regional, resident: profile?.clinical?.resident || profile?.resident, sex: profile?.demographics?.sex || patient.sex })}><Edit className="h-4 w-4 mr-2" /> {t('common.edit')}</Button>
+                  <CardContent className="space-y-4">
+                    <div className="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+                      <div className="text-muted-foreground">{t('patients.names')}</div>
+                      <div className="font-medium">{profile?.names || patient.lastName + ", " + patient.firstName}</div>
+                      <div className="text-muted-foreground">{t('patients.document')}</div>
+                      <div className="font-medium font-mono">{profile?.document || patient.patientId || patient.id}</div>
+                      <div className="text-muted-foreground">{t('patients.dob')}</div>
+                      <div className="font-medium">{profile?.demographics?.dob || profile?.dob || patient.dob}</div>
+                      <div className="text-muted-foreground">{t('patients.age')}</div>
+                      <div className="font-medium">{profile?.demographics?.age || profile?.age}</div>
+                      <div className="text-muted-foreground">{t('patients.phones') || "Teléfonos"}</div>
+                      <div className="font-medium flex flex-col items-start gap-1">
+                        {patient.phones && patient.phones.length > 0 ? (
+                           patient.phones.map((p, i) => <span key={i} className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">{p}</span>)
+                        ) : (
+                           <span className="text-xs bg-slate-100 px-1.5 py-0.5 rounded">{profile?.contact?.phone || profile?.phone || patient.phone || "---"}</span>
+                        )}
+                      </div>
+                      <div className="text-muted-foreground">{t('patients.correo') || "Correo"}</div>
+                      <div className="font-medium">{profile?.contact?.correo || profile?.correo || patient.correo || "---"}</div>
+                      <div className="text-muted-foreground">{t('patients.direccion') || "Dirección"}</div>
+                      <div className="font-medium">{profile?.contact?.direccion || profile?.direccion || patient.direccion || "---"}</div>
+                      <div className="text-muted-foreground">{t('patients.insurer')}</div>
+                      <div className="font-medium">{profile?.demographics?.insurer || profile?.clinical?.insurer || profile?.insurer || patient.insurer}</div>
+                      <div className="text-muted-foreground">{t('patients.regimen')}</div>
+                      <div className="font-medium">{profile?.demographics?.regimen || profile?.clinical?.regimen || profile?.regimen || patient.regimen}</div>
+                      <div className="text-muted-foreground">{t('patients.regional')}</div>
+                      <div className="font-medium">{profile?.demographics?.regional || profile?.clinical?.regional || profile?.regional || patient.regional}</div>
+                      <div className="text-muted-foreground">{t('patients.resident')}</div>
+                      <div className="font-medium">{profile?.demographics?.resident || profile?.clinical?.resident || profile?.resident}</div>
+                      <div className="text-muted-foreground">{t('patients.weight')}</div>
+                      <div className="font-medium">{profile?.demographics?.weight || profile?.weight} kg</div>
+                      <div className="text-muted-foreground">{t('patients.height')}</div>
+                      <div className="font-medium">{profile?.demographics?.height || profile?.height} cm</div>
+                    </div>
+                <Button variant="outline" className="w-full mt-2" size="sm" onClick={() => startEdit("demographics", { patientName: patient.patientName, patientId: profile?.document || patient.patientId || patient.id, dob: profile?.demographics?.dob || profile?.dob || patient.dob, age: profile?.demographics?.age || profile?.age, regimen: profile?.clinical?.regimen || profile?.regimen || patient.regimen, phone: profile?.contact?.phone || profile?.phone || patient.phone, phones: patient.phones || [profile?.contact?.phone || patient.phone || ""], email: profile?.contact?.email || profile?.email || patient.email, address: profile?.contact?.address || profile?.address || patient.address, weight: profile?.demographics?.weight || profile?.weight, height: profile?.demographics?.height || profile?.height, insurer: profile?.clinical?.insurer || profile?.insurer || patient.insurer, regional: profile?.clinical?.regional || profile?.regional || patient.regional, resident: profile?.clinical?.resident || profile?.resident, sex: profile?.demographics?.sex || patient.sex })}><Edit className="h-4 w-4 mr-2" /> {t('common.edit')}</Button>
               </CardContent>
             </Card>
 
@@ -449,7 +839,13 @@ export function PatientDetail() {
                   ) : (
                     <>
                       <div className="text-muted-foreground">{t('patients.entry_date')}</div>
-                      <div className="font-medium">{profile?.clinical?.entryDate || profile?.entryDate || patient.entryDate}</div>
+                      <div className="font-medium">
+                        {patient.transplantStatus === "PRE_TRANSPLANT_EVALUATION" ? (
+                          <span className="text-blue-600 font-medium italic">En Estudio</span>
+                        ) : (
+                          profile?.clinical?.entryDate || profile?.entryDate || patient.entryDate || "---"
+                        )}
+                      </div>
                     </>
                   )}
 
@@ -464,9 +860,15 @@ export function PatientDetail() {
                   <div className="text-muted-foreground">{t('patients.revision_date')}</div>
                   <div className="font-medium">{profile?.clinical?.revisionDate || profile?.revisionDate || "---"}</div>
                   <div className="text-muted-foreground">{t('patients.last_consult_date')}</div>
-                  <div className="font-medium">{profile?.clinical?.lastConsultDate || profile?.lastConsultDate}</div>
+                  <div className="font-medium">
+                    {profile?.clinical?.lastConsultDate || profile?.lastConsultDate || patient.lastConsultDate}
+                    {patient.lastConsultTime && <span className="ml-1 text-xs font-normal text-muted-foreground">({patient.lastConsultTime})</span>}
+                  </div>
                   <div className="text-muted-foreground">{t('patients.next_consult_date')}</div>
-                  <div className="font-medium">{profile?.clinical?.nextConsultDate || profile?.nextConsultDate || profile?.next_consult_date}</div>
+                  <div className="font-medium">
+                    {profile?.clinical?.nextConsultDate || profile?.nextConsultDate || patient.nextConsultDate || "---"}
+                    {patient.nextConsultTime && <span className="ml-1 text-xs font-normal text-muted-foreground">({patient.nextConsultTime})</span>}
+                  </div>
                   <div className="text-muted-foreground">{t('patients.surgery_consult')}</div>
                   <div className="font-medium">{profile?.clinical?.surgeryConsult || profile?.surgeryConsult}</div>
                   <div className="text-muted-foreground">{t('patients.advance_directives')}</div>
@@ -512,6 +914,7 @@ export function PatientDetail() {
         <TabsContent value="evaluation">
           <PreTransplantStudy 
             patientId={patient.id} 
+            patientName={`${patient.firstName} ${patient.lastName}`}
             initialData={profile?.preTransplant} 
             onSave={fetchData} 
           />
@@ -590,21 +993,120 @@ export function PatientDetail() {
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>{t('patients.dob')}</Label>
-                    <Input type="date" value={editData.dob || ""} onChange={e => setEditData({ ...editData, dob: e.target.value })} />
+                    <Input 
+                      type="date" 
+                      value={editData.dob || ""} 
+                      onChange={e => {
+                        const newDob = e.target.value;
+                        const age = calculateAgeFromDob(newDob);
+                        setEditData({ ...editData, dob: newDob, age });
+                      }} 
+                    />
                   </div>
                   <div className="space-y-2">
                     <Label>{t('patients.age')}</Label>
-                    <Input type="number" value={editData.age || ""} onChange={e => setEditData({ ...editData, age: e.target.value })} />
+                    <Input 
+                      type="number" 
+                      value={editData.age || ""} 
+                      readOnly 
+                      className="bg-slate-50 font-bold" 
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>{t('patients.regimen')}</Label>
-                    <Input value={editData.regimen || ""} onChange={e => setEditData({ ...editData, regimen: e.target.value })} />
+                    <Select 
+                      value={ALL_REGIMEN_VALUES.includes(editData.regimen) ? editData.regimen : (editData.regimen ? "Otro" : "")} 
+                      onValueChange={(val) => {
+                        if (val === "Otro") {
+                          setEditData({ ...editData, regimen: "" }); 
+                        } else {
+                          setEditData({ ...editData, regimen: val });
+                        }
+                      }}
+                    >
+                      <SelectTrigger className="w-full">
+                        <SelectValue placeholder="Seleccione régimen..." />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectGroup>
+                          {REGIMEN_MAIN_OPTIONS.map(opt => (
+                            <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                        <SelectSeparator />
+                        <SelectGroup>
+                          <SelectLabel>Regímenes de Excepción o Especiales</SelectLabel>
+                          {REGIMEN_SPECIAL_OPTIONS.map(opt => (
+                            <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                        <SelectSeparator />
+                        <SelectGroup>
+                          {REGIMEN_ADDITIONAL_OPTIONS.map(opt => (
+                            <SelectItem key={opt} value={opt}>{opt}</SelectItem>
+                          ))}
+                        </SelectGroup>
+                        <SelectSeparator />
+                        <SelectItem value="Otro">Otro (Especificar...)</SelectItem>
+                      </SelectContent>
+                    </Select>
+                    {(!ALL_REGIMEN_VALUES.includes(editData.regimen) || (editData.regimen === "" && !ALL_REGIMEN_VALUES.includes(editData.regimen))) && (
+                      <Input 
+                        className="mt-2" 
+                        placeholder="Especifique el régimen..." 
+                        value={editData.regimen || ""} 
+                        onChange={e => setEditData({ ...editData, regimen: e.target.value })} 
+                      />
+                    )}
                   </div>
                   <div className="space-y-2">
-                    <Label>{t('patients.phone')}</Label>
-                    <Input value={editData.phone || ""} onChange={e => setEditData({ ...editData, phone: e.target.value })} />
+                    <Label>{t('patients.insurer')}</Label>
+                    {INSURERS_BY_REGIMEN[editData.regimen] ? (
+                      <div className="space-y-2">
+                        <Select 
+                          value={INSURERS_BY_REGIMEN[editData.regimen].includes(editData.insurer) ? editData.insurer : (editData.insurer ? "Otro" : "")} 
+                          onValueChange={(val) => {
+                            if (val === "Otro") {
+                              setEditData({ ...editData, insurer: "" });
+                            } else {
+                              setEditData({ ...editData, insurer: val });
+                            }
+                          }}
+                        >
+                          <SelectTrigger className="w-full">
+                            <SelectValue placeholder="Seleccione asegurador..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            {INSURERS_BY_REGIMEN[editData.regimen].map(eps => (
+                              <SelectItem key={eps} value={eps}>{eps}</SelectItem>
+                            ))}
+                            <SelectSeparator />
+                            <SelectItem value="Otro">Otro (Especificar...)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                        {(!INSURERS_BY_REGIMEN[editData.regimen].includes(editData.insurer) || editData.insurer === "") && (
+                          <Input 
+                            placeholder="Nombre del Asegurador..." 
+                            value={editData.insurer || ""} 
+                            onChange={e => setEditData({ ...editData, insurer: e.target.value })} 
+                          />
+                        )}
+                      </div>
+                    ) : (
+                      <Input value={editData.insurer || ""} onChange={e => setEditData({ ...editData, insurer: e.target.value })} />
+                    )}
+                  </div>
+                </div>
+                <div className="grid grid-cols-2 gap-4">
+                  <div className="space-y-2">
+                    <Label>{t('patients.correo') || "Correo"}</Label>
+                    <Input value={editData.correo || editData.email || ""} onChange={e => setEditData({ ...editData, correo: e.target.value })} />
+                  </div>
+                  <div className="space-y-2">
+                    <Label>{t('patients.direccion') || "Dirección"}</Label>
+                    <Input value={editData.direccion || editData.address || ""} onChange={e => setEditData({ ...editData, direccion: e.target.value })} />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -619,6 +1121,55 @@ export function PatientDetail() {
                 </div>
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
+                    <div className="flex items-center justify-between">
+                      <Label className="text-xs font-semibold">{t('patients.phones') || "Teléfonos"}</Label>
+                      <Button 
+                        type="button" 
+                        variant="ghost" 
+                        size="sm" 
+                        className="h-6 w-6 p-0 text-primary"
+                        onClick={() => {
+                          const currentPhones = editData.phones || [editData.phone || ""];
+                          setEditData({ ...editData, phones: [...currentPhones, ""] });
+                        }}
+                      >
+                        <Plus className="h-3 w-3" />
+                      </Button>
+                    </div>
+                    <div className="space-y-2">
+                      {(editData.phones || [editData.phone || ""]).map((phoneValue: string, idx: number) => (
+                        <div key={idx} className="flex gap-2">
+                          <Input 
+                            value={phoneValue} 
+                            onChange={e => {
+                              const newPhones = [...(editData.phones || [editData.phone || ""])];
+                              newPhones[idx] = e.target.value;
+                              setEditData({ 
+                                ...editData, 
+                                phones: newPhones,
+                                phone: idx === 0 ? e.target.value : editData.phone 
+                              });
+                            }} 
+                            className="h-8 text-xs"
+                          />
+                          {idx > 0 && (
+                            <Button 
+                              variant="ghost" 
+                              size="sm" 
+                              className="h-8 w-8 p-0 text-destructive"
+                              onClick={() => {
+                                const newPhones = (editData.phones || []).filter((_: any, i: number) => i !== idx);
+                                setEditData({ ...editData, phones: newPhones });
+                              }}
+                            >
+                              <Trash2 className="h-3 w-3" />
+                            </Button>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                  <div className="space-y-2">
                     <Label>{t('patients.sex')}</Label>
                     <Select value={editData.sex || ""} onValueChange={v => setEditData({...editData, sex: v})}>
                       <SelectTrigger><SelectValue /></SelectTrigger>
@@ -627,10 +1178,6 @@ export function PatientDetail() {
                         <SelectItem value="F">Femenino</SelectItem>
                       </SelectContent>
                     </Select>
-                  </div>
-                  <div className="space-y-2">
-                    <Label>{t('patients.insurer')}</Label>
-                    <Input value={editData.insurer || ""} onChange={e => setEditData({ ...editData, insurer: e.target.value })} />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">
@@ -682,38 +1229,14 @@ export function PatientDetail() {
                     <Input type="number" value={editData.cpra || ""} onChange={e => setEditData({ ...editData, cpra: e.target.value })} />
                   </div>
                 </div>
+                <div className="space-y-4 col-span-2 mt-2">
+                  <HLAInput 
+                    value={editData.hla || { a1: "", a2: "", b1: "", b2: "", c1: "", c2: "", dr1: "", dr2: "", dq1: "", dq2: "" }} 
+                    onChange={(hla) => setEditData({ ...editData, hla })} 
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="space-y-1"><Label>HLA A</Label>
-                    <div className="flex gap-1">
-                      <Input placeholder="1" value={editData.hla?.a1 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), a1: e.target.value}})} />
-                      <Input placeholder="2" value={editData.hla?.a2 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), a2: e.target.value}})} />
-                    </div>
-                  </div>
-                  <div className="space-y-1"><Label>HLA B</Label>
-                    <div className="flex gap-1">
-                      <Input placeholder="1" value={editData.hla?.b1 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), b1: e.target.value}})} />
-                      <Input placeholder="2" value={editData.hla?.b2 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), b2: e.target.value}})} />
-                    </div>
-                  </div>
-                  <div className="space-y-1"><Label>HLA C</Label>
-                    <div className="flex gap-1">
-                      <Input placeholder="1" value={editData.hla?.c1 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), c1: e.target.value}})} />
-                      <Input placeholder="2" value={editData.hla?.c2 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), c2: e.target.value}})} />
-                    </div>
-                  </div>
-                  <div className="space-y-1"><Label>HLA DR</Label>
-                    <div className="flex gap-1">
-                      <Input placeholder="1" value={editData.hla?.dr1 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), dr1: e.target.value}})} />
-                      <Input placeholder="2" value={editData.hla?.dr2 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), dr2: e.target.value}})} />
-                    </div>
-                  </div>
-                  <div className="space-y-1"><Label>HLA DQ</Label>
-                    <div className="flex gap-1">
-                      <Input placeholder="1" value={editData.hla?.dq1 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), dq1: e.target.value}})} />
-                      <Input placeholder="2" value={editData.hla?.dq2 || ""} onChange={e => setEditData({...editData, hla: {...(editData.hla || {}), dq2: e.target.value}})} />
-                    </div>
-                  </div>
-                  <div className="space-y-1">
+                  <div className="space-y-1 col-span-2">
                     <Label>{t('patients.serum_left_date')}</Label>
                     <Input type="date" value={editData.serumLeftDate || ""} onChange={e => setEditData({...editData, serumLeftDate: e.target.value})} />
                   </div>
@@ -726,7 +1249,20 @@ export function PatientDetail() {
                 <div className="grid grid-cols-2 gap-4 mb-4">
                   <div className="space-y-2 col-span-2">
                     <Label>Fase de Trasplante (Estado)</Label>
-                    <Select value={editData.transplantStatus || "PRE_TRANSPLANT_EVALUATION"} onValueChange={v => setEditData({...editData, transplantStatus: v})}>
+                    <Select 
+                      value={editData.transplantStatus || "PRE_TRANSPLANT_EVALUATION"} 
+                      onValueChange={v => {
+                        const updates: any = { transplantStatus: v };
+                        if (v.startsWith("POST_TRANSPLANT")) {
+                          updates.dialysis = "No aplica";
+                          updates.dialysisStatus = false;
+                          updates.dialysisStartDate = "";
+                        } else if (!editData.dialysis || editData.dialysis === "No aplica") {
+                          updates.dialysis = "Activo";
+                        }
+                        setEditData({...editData, ...updates});
+                      }}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
                         <SelectItem value="PRE_TRANSPLANT_EVALUATION">Pre-Trasplante (Evaluación)</SelectItem>
@@ -792,17 +1328,38 @@ export function PatientDetail() {
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
                     <Label>{t('patients.dialysis')}</Label>
-                    <Select value={editData.dialysis || "No"} onValueChange={v => setEditData({...editData, dialysis: v})}>
+                    <Select 
+                      value={editData.dialysis || (editData.transplantStatus?.startsWith("POST_TRANSPLANT") ? "No aplica" : "Activo")} 
+                      onValueChange={v => {
+                        const updates: any = { dialysis: v, dialysisStatus: v === "Activo" };
+                        if (v === "Nefroprotección" || v === "No aplica") {
+                          updates.dialysisStartDate = "";
+                        }
+                        setEditData({...editData, ...updates});
+                      }}
+                      disabled={editData.transplantStatus?.startsWith("POST_TRANSPLANT")}
+                    >
                       <SelectTrigger><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="SÍ">Sí</SelectItem>
-                        <SelectItem value="NO">No</SelectItem>
+                        {editData.transplantStatus?.startsWith("POST_TRANSPLANT") ? (
+                          <SelectItem value="No aplica">{t('appointments.dialysis_na')}</SelectItem>
+                        ) : (
+                          <>
+                            <SelectItem value="Activo">{t('appointments.dialysis_active', 'Activo')}</SelectItem>
+                            <SelectItem value="Nefroprotección">{t('appointments.dialysis_nephroprotection', 'Nefroprotección')}</SelectItem>
+                          </>
+                        )}
                       </SelectContent>
                     </Select>
                   </div>
                   <div className="space-y-2">
                     <Label>{t('patients.dialysis_start_date')}</Label>
-                    <Input type="date" value={editData.dialysisStartDate || ""} onChange={e => setEditData({ ...editData, dialysisStartDate: e.target.value })} />
+                    <Input 
+                      type="date" 
+                      value={editData.dialysisStartDate || ""} 
+                      onChange={e => setEditData({ ...editData, dialysisStartDate: e.target.value })} 
+                      disabled={editData.dialysis === "Nefroprotección" || editData.dialysis === "No aplica" || editData.transplantStatus?.startsWith("POST_TRANSPLANT")}
+                    />
                   </div>
                 </div>
                 <div className="grid grid-cols-2 gap-4">

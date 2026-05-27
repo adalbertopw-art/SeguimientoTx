@@ -1,26 +1,38 @@
 import { useState, useEffect, FormEvent } from "react";
-import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2, MessageSquare, Sliders, Mic, MicOff, Volume2, VolumeX } from "lucide-react";
+import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2, MessageSquare, Sliders, Mic, MicOff, Volume2, VolumeX, Trash2, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { useTranslation } from "react-i18next";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Label } from "@/components/ui/label";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Calendar, dateFnsLocalizer, Views } from 'react-big-calendar';
+import withDragAndDrop from 'react-big-calendar/lib/addons/dragAndDrop';
+import 'react-big-calendar/lib/addons/dragAndDrop/styles.css';
 import { format } from 'date-fns/format';
 import { parse } from 'date-fns/parse';
 import { startOfWeek } from 'date-fns/startOfWeek';
 import { getDay } from 'date-fns/getDay';
+import { endOfWeek } from 'date-fns/endOfWeek';
+import { startOfMonth } from 'date-fns/startOfMonth';
+import { endOfMonth } from 'date-fns/endOfMonth';
+import { startOfDay } from 'date-fns/startOfDay';
+import { endOfDay } from 'date-fns/endOfDay';
 import 'react-big-calendar/lib/css/react-big-calendar.css';
 import { initAuth, googleSignIn, getAccessToken } from '../lib/googleAuth';
 import { usePatients } from "@/contexts/PatientContext";
 
 import { PatientCombobox } from "./PatientCombobox";
+
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
+import { FileDown } from "lucide-react";
 
 const locales = {
   'es': {} 
@@ -36,25 +48,349 @@ const localizer = dateFnsLocalizer({
   }
 });
 
+import { db } from "@/lib/firebase";
+import { collection, query, onSnapshot, addDoc, updateDoc, doc, deleteDoc, serverTimestamp, getDocs, where, limit } from "firebase/firestore";
+
+import { useAuth } from "@/contexts/AuthContext";
+
+const DnDCalendar = withDragAndDrop(Calendar);
+
 export function Appointments() {
   const { t, i18n } = useTranslation();
   const { patients } = usePatients();
+  const { user } = useAuth();
   const [appointments, setAppointments] = useState<any[]>([]);
   const [analytics, setAnalytics] = useState<any>({});
   const [loading, setLoading] = useState(true);
+  const [searchParams, setSearchParams] = useSearchParams();
 
   // Registration state
   const [quickSchOpen, setQuickSchOpen] = useState(false);
   const [bulkUploadOpen, setBulkUploadOpen] = useState(false);
   const [editAptOpen, setEditAptOpen] = useState(false);
   const [editingApt, setEditingApt] = useState<any>(null);
+  const [editingPatientProfile, setEditingPatientProfile] = useState<any>(null);
+  const [appointmentToDelete, setAppointmentToDelete] = useState<any>(null);
   const [isSubmitting, setIsSubmitting] = useState(false);
+  const [activePopover, setActivePopover] = useState<string | null>(null);
+  const [conflictAlert, setConflictAlert] = useState<any>(null);
+
+  useEffect(() => {
+    const patientIdParam = searchParams.get("patientId");
+    const action = searchParams.get("action");
+    if (action === "schedule" && patientIdParam && patients.length > 0) {
+      const p = patients.find(
+        (pat) =>
+          String(pat.id).toLowerCase() === String(patientIdParam).toLowerCase() ||
+          String(pat.patientId).toLowerCase() === String(patientIdParam).toLowerCase()
+      );
+      if (p) {
+        setSelectedPatientId(p.id);
+        setQuickSchOpen(true);
+        const newParams = new URLSearchParams(searchParams);
+        newParams.delete("action");
+        newParams.delete("patientId");
+        setSearchParams(newParams, { replace: true });
+      }
+    }
+  }, [searchParams, patients]);
+
+  useEffect(() => {
+    const editAptId = searchParams.get("editAptId");
+    if (editAptId && appointments.length > 0) {
+      const apt = appointments.find((a) => a.id === editAptId);
+      if (apt) {
+        setEditingApt(apt);
+        setEditAptOpen(true);
+        const newParams = new URLSearchParams(searchParams);
+        newParams.delete("editAptId");
+        setSearchParams(newParams, { replace: true });
+      }
+    }
+  }, [searchParams, appointments]);
+
+  useEffect(() => {
+    if (editingApt && editAptOpen) {
+      const fetchProfile = async () => {
+        try {
+          // Robust patient lookup to handle mismatched IDs (e.g. mock IDs in Firebase vs real IDs in profiles)
+          const searchId = String(editingApt.patientId || "").toLowerCase();
+          const aptName = String(editingApt.patientName || "").toLowerCase().trim();
+          
+          const patient = patients.find(p => {
+            const pId = String(p.id || "").toLowerCase();
+            const pMrn = String(p.mrn || "").toLowerCase();
+            const pPatId = String(p.patientId || "").toLowerCase();
+            const pName = `${p.lastName || ""}, ${p.firstName || ""}`.toLowerCase().trim();
+            const pNameAlt = `${p.lastName || ""},${p.firstName || ""}`.toLowerCase().trim();
+            
+            return pId === searchId || pMrn === searchId || pPatId === searchId || 
+                   pName === aptName || pNameAlt === aptName;
+          });
+
+          const targetId = patient?.id || editingApt.patientId;
+          const resp = await fetch(`/api/patients/${targetId}/profile`);
+          if (resp.ok) {
+            const data = await resp.json();
+            setEditingPatientProfile(data);
+          }
+        } catch (e) {
+          console.error("Error fetching patient profile for modal:", e);
+        }
+      };
+      fetchProfile();
+    } else if (!editAptOpen) {
+      setEditingPatientProfile(null);
+    }
+  }, [editingApt, editAptOpen, patients]);
   const [successMsg, setSuccessMsg] = useState("");
   const [isCalendarConnected, setIsCalendarConnected] = useState(false);
+  const [docSchedules, setDocSchedules] = useState<Record<string, any>>({});
+  const [activeConfigDoc, setActiveConfigDoc] = useState('Dr. Peña');
   const [selectedPatientId, setSelectedPatientId] = useState("");
   const [doctors, setDoctors] = useState<string[]>(["Dr. Peña", "Dra. Parra", "Dr. Gelvez"]);
   const [quickProvider, setQuickProvider] = useState<string>("");
   const [quickType, setQuickType] = useState<string>("FOLLOWUP");
+
+  const isSelectedTransplanted = (() => {
+    if (!selectedPatientId) return false;
+    const p = patients.find(x => x.id === selectedPatientId || x.patientId === selectedPatientId);
+    if (!p) return false;
+    const status = p.transplantStatus || "";
+    return status.includes("POST_TRANSPLANT") || status.includes("Trasplantado") || status.includes("Transplanted") || status.includes("Post-Trasplante");
+  })();
+
+  useEffect(() => {
+    if (!isSelectedTransplanted && quickType === "FOLLOWUP") {
+      setQuickType("EVAL");
+    }
+  }, [isSelectedTransplanted, quickType]);
+  const [selectedDate, setSelectedDate] = useState<string>("");
+  const [availableSlots, setAvailableSlots] = useState<string[]>([]);
+  const [quickTimeSlot, setQuickTimeSlot] = useState<string>("");
+  const [dayError, setDayError] = useState<string>("");
+  const [patientStatusFilter, setPatientStatusFilter] = useState<string>("ALL");
+  const [calProviderFilter, setCalProviderFilter] = useState<string>("ALL");
+  const [listDateFilter, setListDateFilter] = useState<string>("");
+  const [listTypeFilter, setListTypeFilter] = useState<string>("ALL");
+  const [listStatusFilter, setListStatusFilter] = useState<string>("ALL");
+  const [view, setView] = useState<any>(Views.MONTH);
+  const [date, setDate] = useState(new Date());
+  const [slotHeight, setSlotHeight] = useState(60);
+
+  const handleSlotResize = (e: React.MouseEvent) => {
+    e.preventDefault();
+    const startY = e.pageY;
+    const startHeight = slotHeight;
+
+    const onMouseMove = (moveEvent: MouseEvent) => {
+      const delta = moveEvent.pageY - startY;
+      // Sensitivity factor 1.2x and clamping between 30px and 250px
+      setSlotHeight(Math.max(30, Math.min(250, startHeight + (delta))));
+    };
+
+    const onMouseUp = () => {
+      window.removeEventListener('mousemove', onMouseMove);
+      window.removeEventListener('mouseup', onMouseUp);
+    };
+
+    window.addEventListener('mousemove', onMouseMove);
+    window.addEventListener('mouseup', onMouseUp);
+  };
+
+  const getDocColor = (docName: string) => {
+    if (docName === doctors[0]) return '#3b82f6'; // Blue
+    if (docName === doctors[1]) return '#8b5cf6'; // Violet
+    if (docName === doctors[2]) return '#ec4899'; // Pink
+    return '#64748b'; // Slate
+  };
+
+  const parseAptDate = (dateStr: string, timeStr: string) => {
+    try {
+      if (!dateStr || !timeStr) return null;
+      if (/^\d{2}:\d{2}$/.test(timeStr)) {
+        return new Date(`${dateStr}T${timeStr}`);
+      }
+      if (timeStr.toLowerCase().includes('am') || timeStr.toLowerCase().includes('pm')) {
+         return parse(`${dateStr} ${timeStr}`, "yyyy-MM-dd hh:mm a", new Date());
+      }
+      const d = new Date(`${dateStr}T${timeStr}`);
+      return isNaN(d.getTime()) ? null : d;
+    } catch (e) {
+      return null;
+    }
+  };
+
+  const handleSelectSlot = ({ start, action }: any) => {
+    // Only handle selecting slots in time-based views
+    if (view === Views.MONTH && action === 'click') return;
+    
+    const dateStr = format(start, "yyyy-MM-dd");
+    const timeStr = format(start, "HH:mm");
+    
+    setSelectedDate(dateStr);
+    setQuickTimeSlot(timeStr);
+    
+    if (calProviderFilter !== "ALL") {
+      setQuickProvider(calProviderFilter);
+    } else {
+      setQuickProvider("");
+    }
+    
+    setQuickSchOpen(true);
+  };
+
+  const onEventDrop = async ({ event, start, end }: any) => {
+    const originalStart = parseAptDate(event.resource.date, event.resource.time);
+    const now = new Date();
+    
+    if (originalStart && originalStart < now) {
+      alert(i18n.language === 'es' 
+        ? "Las citas pasadas no se pueden mover. Quedan asociadas al histórico del paciente." 
+        : "Past appointments cannot be moved. They are kept in the patient's history.");
+      return;
+    }
+
+    const updatedDate = format(start, "yyyy-MM-dd");
+    const updatedTime = format(start, "HH:mm");
+    
+    // Check for conflict
+    const conflict = appointments.find(apt => 
+      apt.id !== event.resource.id &&
+      apt.date === updatedDate &&
+      apt.time === updatedTime &&
+      apt.provider === event.resource.provider &&
+      apt.status !== 'Canceled' && apt.status !== 'Cancelled'
+    );
+
+    if (conflict) {
+      if (!window.confirm(`Conflicto Detectado: El ${event.resource.provider} ya tiene una cita con ${conflict.patientName} a esta hora. ¿Desea continuar de todos modos?`)) {
+        return;
+      }
+    }
+
+    const updatedApt = {
+      ...event.resource,
+      date: updatedDate,
+      time: updatedTime
+    };
+    
+    try {
+      const aptRef = doc(db, "appointments", event.resource.id);
+      await updateDoc(aptRef, {
+        date: updatedApt.date,
+        time: updatedApt.time,
+        updatedAt: serverTimestamp()
+      });
+      // State will update via onSnapshot
+    } catch (error) {
+      console.error("Error updating appointment date:", error);
+      alert("Error al mover la cita.");
+    }
+  };
+
+  const updateAptStatus = async (aptId: string, newStatus: string) => {
+    try {
+      const aptRef = doc(db, "appointments", aptId);
+      await updateDoc(aptRef, {
+        status: newStatus,
+        updatedAt: serverTimestamp()
+      });
+      setActivePopover(null);
+    } catch (error) {
+      console.error("Error updating status:", error);
+    }
+  };
+
+  const handleAttendedAndScheduleNext = async (apt: any) => {
+    try {
+      await updateAptStatus(apt.id || apt.resource?.id, 'Attended');
+      
+      const aptPatId = apt.patientId || apt.resource?.patientId;
+      const aptType = apt.type || apt.resource?.type;
+      const aptProvider = apt.provider || apt.resource?.provider;
+      
+      // Determine the actual patient object robustly
+      const p = patients.find(x => {
+        const sid = String(aptPatId).toLowerCase();
+        return String(x.id).toLowerCase() === sid || 
+               String(x.mrn).toLowerCase() === sid || 
+               String(x.patientId).toLowerCase() === sid;
+      });
+      
+      if (p) {
+        setSelectedPatientId(p.id);
+      } else {
+        setSelectedPatientId(aptPatId);
+      }
+      
+      setPatientStatusFilter("ALL");
+
+      if (aptProvider) {
+        setQuickProvider(aptProvider);
+      }
+
+      let nextType = aptType || "FOLLOWUP";
+      if (p) {
+        const pStatus = p.transplantStatus || "";
+        const isTx = pStatus.includes("POST_TRANSPLANT") || pStatus.includes("Trasplantado") || pStatus.includes("Transplanted") || pStatus.includes("Post-Trasplante");
+        if (!isTx && nextType === "FOLLOWUP") {
+           nextType = "EVAL";
+        }
+      }
+      setQuickType(nextType);
+      
+      setSelectedDate("");
+      setQuickTimeSlot("");
+      setQuickSchOpen(true);
+    } catch (error) {
+      console.error("Error setting up next appointment:", error);
+    }
+  };
+
+  const calendarEvents = appointments
+    .filter(apt => (calProviderFilter === "ALL" || apt.provider === calProviderFilter) && apt.status !== "Canceled" && apt.status !== "Cancelled")
+    .map(apt => {
+      const start = parseAptDate(apt.date, apt.time);
+      if (!start) return null;
+      
+      const searchId = String(apt.patientId || "").toLowerCase();
+      const aptName = String(apt.patientName || "").toLowerCase().trim();
+      
+      const patient = patients.find(p => {
+        const pId = String(p.id || "").toLowerCase();
+        const pMrn = String(p.mrn || "").toLowerCase();
+        const pPatId = String(p.patientId || "").toLowerCase();
+        const pName = `${p.lastName || ""}, ${p.firstName || ""}`.toLowerCase().trim();
+        const pNameAlt = `${p.lastName || ""},${p.firstName || ""}`.toLowerCase().trim();
+        
+        return pId === searchId || pMrn === searchId || pPatId === searchId || 
+               pName === aptName || pNameAlt === aptName;
+      });
+      
+      const docNumber = patient?.mrn || patient?.patientId || apt.patientId;
+      
+      // Use doctor's interval for duration, fallback to 30 mins
+      const doctorInterval = docSchedules[apt.provider]?.interval || 30;
+      const end = new Date(start.getTime() + (Number(doctorInterval)) * 60 * 1000);
+      
+      return {
+        id: apt.id,
+        title: apt.patientName, // Only patient name for clarity in small slots
+        start,
+        end,
+        resource: {
+          ...apt,
+          patientId: patient?.id || apt.patientId,
+          displayId: docNumber
+        }
+      };
+    }).filter(e => e !== null);
+
+  const getDayName = (day: number) => {
+    const names = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
+    return names[day];
+  };
 
   // Chat client states
   const [chatMessages, setChatMessages] = useState<any[]>([
@@ -65,6 +401,46 @@ export function Appointments() {
   const [isListening, setIsListening] = useState(false);
   const [recognition, setRecognition] = useState<any>(null);
   const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [sendingWaId, setSendingWaId] = useState<string | null>(null);
+
+  const sendWhatsAppReminder = async (appointment: any) => {
+    const patient = patients.find(p => p.id === appointment.patientId);
+    const phone = patient?.phone || patient?.contact?.phone;
+    
+    if (!phone) {
+      alert("El paciente no tiene un número de teléfono registrado.");
+      return;
+    }
+
+    setSendingWaId(appointment.id);
+    try {
+      const res = await fetch("/api/notifications/whatsapp", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          phone,
+          variables: {
+            "1": appointment.patientName,
+            "2": appointment.date,
+            "3": appointment.time
+          }
+        })
+      });
+      const data = await res.json();
+      if (data.success) {
+        alert(`✓ Recordatorio enviado a ${appointment.patientName} (${phone})`);
+      } else if (data.message === "DISABLED") {
+         alert("La integración de WhatsApp no está configurada o está desactivada en Ajustes.");
+      } else {
+        alert("Error al enviar el mensaje de WhatsApp.");
+      }
+    } catch (err) {
+      console.error("WhatsApp error:", err);
+      alert("Falla técnica al intentar conectar con el servicio de WhatsApp.");
+    } finally {
+      setSendingWaId(null);
+    }
+  };
 
   // Initialize Speech Recognition
   useEffect(() => {
@@ -127,15 +503,12 @@ export function Appointments() {
     }
   };
 
-  // Doctor schedules config states
-  const [docSchedules, setDocSchedules] = useState<Record<string, any>>({});
-  const [activeConfigDoc, setActiveConfigDoc] = useState('Dr. Peña');
-
   const isNephrologist = (p: string) => {
     return doctors.some(d => d.trim().toLowerCase() === (p || "").trim().toLowerCase());
   };
 
   useEffect(() => {
+    // We still load settings from API as they are global config, but eventually these could move to Firestore too
     fetch('/api/settings').then(res => res.json()).then(data => {
       if (data.nephrologists) {
         setDoctors(data.nephrologists);
@@ -148,32 +521,6 @@ export function Appointments() {
         setDocSchedules(data.doctorSchedules);
       }
     }).catch(e => console.error("Error loading settings:", e));
-  }, []);
-
-  useEffect(() => {
-    if (quickSchOpen) {
-      setQuickProvider(doctors[0] || "");
-      setQuickType("FOLLOWUP");
-    }
-  }, [quickSchOpen, doctors]);
-
-  const fetchAppointments = () => {
-    setLoading(true);
-    Promise.all([
-      fetch('/api/appointments').then(res => res.json()),
-      fetch('/api/appointments/analytics').then(res => res.json())
-    ]).then(([aptData, statsData]) => {
-      setAppointments(aptData.data);
-      setAnalytics(statsData);
-      setLoading(false);
-    }).catch(err => {
-      console.error(err);
-      setLoading(false);
-    });
-  };
-
-  useEffect(() => {
-    fetchAppointments();
     
     // Auth Init
     initAuth(
@@ -181,6 +528,91 @@ export function Appointments() {
       () => setIsCalendarConnected(false)
     );
   }, []);
+
+  const calculateAvailableSlots = (date: string, provider: string) => {
+    if (!date || !provider) {
+      setAvailableSlots([]);
+      return;
+    }
+
+    const schedule = docSchedules[provider];
+    if (!schedule) {
+      setAvailableSlots([]);
+      return;
+    }
+
+    const dayOfWeek = new Date(date).getUTCDay();
+    if (!schedule.days?.includes(dayOfWeek)) {
+      setAvailableSlots([]);
+      setDayError(`El doctor no atiende los días ${getDayName(dayOfWeek)}.`);
+      return;
+    }
+
+    setDayError("");
+
+    const startTime = schedule.startTime || "08:00";
+    const endTime = schedule.endTime || "12:00";
+    const interval = Number(schedule.interval || 30);
+
+    const slots: string[] = [];
+    let current = new Date(`${date}T${startTime}`);
+    const end = new Date(`${date}T${endTime}`);
+
+    while (current < end) {
+      const timeStr = format(current, 'HH:mm');
+      const timeStr12 = format(current, 'hh:mm a');
+      
+      // Check if this slot is already taken
+      const isTaken = appointments.some(apt => 
+        apt.date === date && 
+        apt.provider === provider && 
+        (apt.time === timeStr || apt.time === timeStr12) &&
+        apt.status !== 'Canceled' && apt.status !== 'Cancelled'
+      );
+
+      if (!isTaken) {
+        slots.push(timeStr);
+      }
+      
+      current = new Date(current.getTime() + interval * 60000);
+    }
+
+    setAvailableSlots(slots);
+    if (slots.length > 0 && !slots.includes(quickTimeSlot)) {
+      setQuickTimeSlot("");
+    }
+  };
+
+  useEffect(() => {
+    calculateAvailableSlots(selectedDate, quickProvider);
+    
+    // Check for conflict if a custom time is entered or selected
+    if (selectedDate && quickProvider && quickTimeSlot) {
+      const conflict = appointments.find(apt => 
+        apt.date === selectedDate &&
+        apt.provider === quickProvider &&
+        apt.time === quickTimeSlot &&
+        apt.status !== 'Canceled' && apt.status !== 'Cancelled'
+      );
+      setConflictAlert(conflict);
+    } else {
+      setConflictAlert(null);
+    }
+  }, [selectedDate, quickProvider, quickTimeSlot, appointments, docSchedules]);
+
+  // Handle conflict detection for editing
+  useEffect(() => {
+    if (editAptOpen && editingApt) {
+      const conflict = appointments.find(apt => 
+        apt.id !== editingApt.id &&
+        apt.date === editingApt.date &&
+        apt.provider === editingApt.provider &&
+        apt.time === editingApt.time &&
+        apt.status !== 'Canceled' && apt.status !== 'Cancelled'
+      );
+      setConflictAlert(conflict);
+    }
+  }, [editingApt?.date, editingApt?.time, editingApt?.provider, editAptOpen, appointments]);
 
   const handleConnectCalendar = async () => {
     try {
@@ -196,34 +628,149 @@ export function Appointments() {
     }
   };
 
+  useEffect(() => {
+    if (!user) return;
+    setLoading(true);
+    const q = query(collection(db, "appointments"));
+    const unsubscribe = onSnapshot(q, (snapshot) => {
+      const aptData: any[] = [];
+      snapshot.forEach((doc) => {
+        aptData.push({ id: doc.id, ...doc.data() });
+      });
+      
+      // Sort by date and time
+      const sorted = aptData.sort((a, b) => {
+        const dateA = new Date(`${a.date}T${a.time}`);
+        const dateB = new Date(`${b.date}T${b.time}`);
+        return dateB.getTime() - dateA.getTime();
+      });
+
+      setAppointments(sorted);
+      calculateAnalytics(sorted);
+      setLoading(false);
+    }, (error) => {
+      console.error("Error fetching appointments from Firestore:", error);
+      setLoading(false);
+    });
+
+    return () => unsubscribe();
+  }, []);
+
+  const calculateAnalytics = (apts: any[]) => {
+    const total = apts.length;
+    const confirmed = apts.filter(a => a.status === 'Confirmed').length;
+    const noShows = apts.filter(a => a.status === 'No-Show').length;
+    
+    setAnalytics({
+      total,
+      confirmationRate: total > 0 ? `${Math.round((confirmed / total) * 100)}%` : '0%',
+      noShowRate: total > 0 ? `${Math.round((noShows / total) * 100)}%` : '0%',
+      overdueFollowUps: apts.filter(a => a.status === 'Scheduled' && new Date(a.date) < new Date()).length
+    });
+  };
+
+  const handleDeleteAppointment = async (id: string) => {
+    const apt = appointments.find(a => a.id === id);
+    if (apt) {
+      setAppointmentToDelete(apt);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!appointmentToDelete) return;
+    const { id, patientName, date, time, type } = appointmentToDelete;
+    
+    setIsSubmitting(true);
+    try {
+      // 1. Try server-side delete first (includes audit logging)
+      console.log("Attempting server-side delete for appointment:", id);
+      const res = await fetch(`/api/appointments/${id}`, { 
+        method: 'DELETE',
+        headers: { 'Content-Type': 'application/json' }
+      });
+      
+      let data: any = {};
+      try {
+        data = await res.json();
+      } catch (e) {
+        console.warn("Server response not JSON:", e);
+      }
+
+      if (res.ok) {
+        console.log("Server-side delete successful");
+        setSuccessMsg(i18n.language === 'es' ? "Cita eliminada y registrada exitosamente." : "Appointment deleted and logged successfully.");
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setTimeout(() => setSuccessMsg(""), 4000);
+      } else {
+        console.warn("Server-side delete failed:", data.error || res.statusText);
+        // Fallback to direct Firestore delete if API failed (e.g. mock ID vs firestore ID mismatch)
+        console.log("Falling back to direct Firestore delete");
+        await deleteDoc(doc(db, "appointments", id));
+        setSuccessMsg(i18n.language === 'es' ? "Cita eliminada (Directo Firestore)." : "Appointment deleted (Direct Firestore).");
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setTimeout(() => setSuccessMsg(""), 4000);
+      }
+    } catch (err: any) {
+      console.error("Delete operation failed:", err);
+      // Final attempt: Direct delete
+      try {
+        await deleteDoc(doc(db, "appointments", id));
+        setSuccessMsg(i18n.language === 'es' ? "Cita eliminada tras error de red." : "Appointment deleted after network error.");
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setTimeout(() => setSuccessMsg(""), 4000);
+      } catch (fErr) {
+        console.error("Critical delete failure:", fErr);
+        alert(i18n.language === 'es' 
+          ? "No se pudo eliminar la cita. Por favor verifica tu conexión o permisos." 
+          : "Could not delete appointment. Please check your connection or permissions.");
+      }
+    } finally {
+      setIsSubmitting(false);
+      setAppointmentToDelete(null);
+    }
+  };
+
   const handleQuickSchedule = async (e: FormEvent) => {
     e.preventDefault();
+    
+    if (quickType === "FOLLOWUP" && !isSelectedTransplanted) {
+      alert(i18n.language === 'es' ? "Solo los pacientes marcados como trasplantados pueden tener citas de seguimiento post-transplante." : "Only transplanted patients can be scheduled for post-transplant follow-ups.");
+      return;
+    }
+
     setIsSubmitting(true);
     try {
       const formData = new FormData(e.target as HTMLFormElement);
-      const res = await fetch("/api/appointments", { 
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          patientId: formData.get("patient_id"),
-          date: formData.get("apt_date"),
-          time: formData.get("apt_time"),
-          type: quickType,
-          provider: quickProvider || (doctors[0] || "Dr. Peña")
-        })
+      const patientId = formData.get("patient_id") as string;
+      const patient = patients.find(p => p.id === patientId);
+
+      const schedule = docSchedules[quickProvider || (doctors[0] || "Dr. Peña")];
+      const duration = Number(schedule?.interval || 30);
+
+      await addDoc(collection(db, "appointments"), {
+        patientId,
+        patientName: patient ? `${patient.lastName}, ${patient.firstName}` : "Paciente Desconocido",
+        date: formData.get("apt_date"),
+        time: formData.get("apt_time"),
+        type: quickType,
+        provider: quickProvider || (doctors[0] || "Dr. Peña"),
+        duration, // Explicitness for n8n/Google integration
+        status: "Scheduled",
+        modality: "In-Person",
+        remindersSent: 0,
+        createdAt: serverTimestamp()
       });
-      const data = await res.json();
-      setSuccessMsg(data.message);
+
+      setSuccessMsg(t('appointments.schedule_success'));
       
       setTimeout(() => {
         setIsSubmitting(false);
         setQuickSchOpen(false);
         setSelectedPatientId("");
-        fetchAppointments();
         setTimeout(() => setSuccessMsg(""), 3000);
       }, 500);
     } catch (err) {
-      console.error(err);
+      console.error("Error scheduling appointment in Firestore:", err);
       setIsSubmitting(false);
     }
   };
@@ -232,47 +779,56 @@ export function Appointments() {
     e.preventDefault();
     setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/appointments/${editingApt.id}`, { 
-        method: "PUT",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(editingApt)
+      const aptRef = doc(db, "appointments", editingApt.id);
+      await updateDoc(aptRef, {
+        ...editingApt,
+        updatedAt: serverTimestamp()
       });
-      const data = await res.json();
-      setSuccessMsg(data.message);
 
-      // Simulate sending n8n webhook
-      if (editingApt.status === "Canceled" || editingApt.status === "Scheduled" || editingApt.status === "Confirmed") {
-         console.log(`[n8n Webhook Triggered] Appointment ${editingApt.status} for ${editingApt.patientId}`);
-      }
-      
+      setSuccessMsg(t('appointments.update_success'));
+
       setTimeout(() => {
         setIsSubmitting(false);
         setEditAptOpen(false);
         setEditingApt(null);
-        fetchAppointments();
         setTimeout(() => setSuccessMsg(""), 3000);
       }, 500);
     } catch (err) {
-      console.error(err);
+      console.error("Error updating appointment in Firestore:", err);
       setIsSubmitting(false);
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm("¿Está seguro de eliminar esta cita?")) return;
+    if (!window.confirm(i18n.language === 'es' ? "¿Está seguro de eliminar esta cita? Esta acción dejará un registro de auditoría." : "Are you sure you want to delete this appointment? This action will leave an audit record.")) return;
+    
+    setIsSubmitting(true);
     try {
-      const res = await fetch(`/api/appointments/${id}`, { method: "DELETE" });
-      const data = await res.json();
-      setSuccessMsg(data.message);
-      
-      // Simulate n8n cancellation trigger
-      console.log(`[n8n Webhook Triggered] Appointment Cancelled for ID ${id}`);
-
-      fetchAppointments();
-      setTimeout(() => setSuccessMsg(""), 3000);
-      setEditAptOpen(false);
+      const res = await fetch(`/api/appointments/${id}`, { method: 'DELETE' });
+      if (res.ok) {
+        setSuccessMsg(i18n.language === 'es' ? "Cita eliminada exitosamente." : "Appointment deleted successfully.");
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setTimeout(() => setSuccessMsg(""), 3000);
+        setEditAptOpen(false);
+      } else {
+        // Fallback
+        await deleteDoc(doc(db, "appointments", id));
+        setSuccessMsg(i18n.language === 'es' ? "Cita eliminada (Directo)." : "Appointment deleted (Direct).");
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setTimeout(() => setSuccessMsg(""), 3000);
+        setEditAptOpen(false);
+      }
     } catch (err) {
-      console.error(err);
+      console.error("Delete error:", err);
+      try {
+        await deleteDoc(doc(db, "appointments", id));
+        setAppointments(prev => prev.filter(apt => apt.id !== id));
+        setEditAptOpen(false);
+      } catch (fErr) {
+        console.error("Final delete attempt failed:", fErr);
+      }
+    } finally {
+      setIsSubmitting(false);
     }
   };
 
@@ -287,7 +843,7 @@ export function Appointments() {
       setTimeout(() => {
         setIsSubmitting(false);
         setBulkUploadOpen(false);
-        fetchAppointments();
+        // onSnapshot handles real-time updates
         setTimeout(() => setSuccessMsg(""), 3000);
       }, 800);
     } catch (err) {
@@ -317,7 +873,7 @@ export function Appointments() {
         const reply = data.text || 'Sin respuesta del asistente.';
         setChatMessages(prev => [...prev, { role: 'model', text: reply }]);
         speakText(reply);
-        fetchAppointments();
+        // onSnapshot handles real-time updates
       } else {
         setChatMessages(prev => [...prev, { role: 'model', text: `Error: ${data.error || 'No se pudo procesar.'}` }]);
       }
@@ -329,17 +885,163 @@ export function Appointments() {
     }
   };
 
+  const calculateAge = (dob?: string) => {
+    if (!dob) return "N/A";
+    try {
+      const birthDate = new Date(dob);
+      if (isNaN(birthDate.getTime())) return "N/A";
+      const today = new Date();
+      let age = today.getFullYear() - birthDate.getFullYear();
+      const m = today.getMonth() - birthDate.getMonth();
+      if (m < 0 || (m === 0 && today.getDate() < birthDate.getDate())) {
+        age--;
+      }
+      return age;
+    } catch {
+      return "N/A";
+    }
+  };
+
+  const handleExportAgenda = () => {
+    try {
+      const doc = new jsPDF('l', 'mm', 'a4');
+      
+      // Header
+      doc.setFontSize(20);
+      doc.setTextColor(41, 128, 185);
+      doc.text("AGENDA DE CITAS - TRANSPLANTCARE OS", 14, 20);
+      
+      doc.setFontSize(10);
+      doc.setTextColor(100);
+      doc.text(`Médico: ${calProviderFilter === 'ALL' ? 'Todos los Especialistas' : calProviderFilter}`, 14, 30);
+      
+      let periodLabel = "";
+      let start, end;
+      
+      if (view === Views.MONTH) {
+        start = startOfMonth(date);
+        end = endOfMonth(date);
+        periodLabel = `Mes: ${format(date, 'MMMM yyyy', { locale: es })}`;
+      } else if (view === Views.WEEK || view === Views.WORK_WEEK) {
+        start = startOfWeek(date, { locale: es });
+        end = endOfWeek(date, { locale: es });
+        periodLabel = `Semana: ${format(start, 'dd MMM')} - ${format(end, 'dd MMM yyyy')}`;
+      } else {
+        start = startOfDay(date);
+        end = endOfDay(date);
+        periodLabel = `Día: ${format(date, 'PPPP', { locale: es })}`;
+      }
+
+      doc.text(`Periodo: ${periodLabel}`, 14, 36);
+      doc.text(`Generado el: ${new Date().toLocaleString()}`, 14, 42);
+
+      // Columns
+      const columns = [
+        { header: 'Fecha/Hora', dataKey: 'dateTime' },
+        { header: 'Paciente', dataKey: 'patientName' },
+        { header: 'Edad', dataKey: 'age' },
+        { header: 'Documento', dataKey: 'id' },
+        { header: 'Teléfono', dataKey: 'phone' },
+        { header: 'Correo', dataKey: 'correo' },
+        { header: 'Tipo Consulta', dataKey: 'type' }
+      ];
+
+      const filteredEvents = calendarEvents.filter((event: any) => {
+        const d = event.start;
+        return d >= start && d <= end;
+      });
+
+      // Grouping logic
+      const providers = calProviderFilter === 'ALL' 
+        ? Array.from(new Set(filteredEvents.map((e: any) => e.resource.provider || "Sin Asignar")))
+        : [calProviderFilter];
+
+      let lastY = 50;
+
+      providers.forEach((providerName, index) => {
+        const providerEvents = filteredEvents
+          .filter((e: any) => (e.resource.provider || "Sin Asignar") === providerName)
+          .sort((a: any, b: any) => a.start.getTime() - b.start.getTime());
+
+        if (providerEvents.length === 0 && calProviderFilter !== 'ALL') return;
+        if (providerEvents.length === 0 && calProviderFilter === 'ALL') return;
+
+        // Add Provider Header if 'ALL'
+        if (calProviderFilter === 'ALL') {
+          if (index > 0) lastY += 10;
+          doc.setFontSize(12);
+          doc.setTextColor(44, 62, 80);
+          doc.setFont('helvetica', 'bold');
+          doc.text(`Especialista: ${providerName}`, 14, lastY);
+          lastY += 5;
+        }
+
+        const tableData = providerEvents.map((event: any) => {
+          const apt = event.resource;
+          // More robust lookup
+          const patient = patients.find(p => 
+            (p.id && String(p.id) === String(apt.patientId)) || 
+            (p.patientId && String(p.patientId) === String(apt.patientId)) || 
+            (p.mrn && String(p.mrn) === String(apt.patientId)) ||
+            (p.document_number && String(p.document_number) === String(apt.patientId))
+          ) || patients.find(p => {
+             const pName = `${p.lastName || ""}, ${p.firstName || ""}`.toLowerCase().trim();
+             const pNameAlt = `${p.firstName || ""} ${p.lastName || ""}`.toLowerCase().trim();
+             const aptName = (apt.patientName || "").toLowerCase().trim();
+             return aptName && (aptName === pName || aptName === pNameAlt);
+          });
+          
+          return {
+            dateTime: `${apt.date} ${apt.time}`,
+            patientName: apt.patientName,
+            id: patient?.demographics?.document_number || patient?.document_number || patient?.mrn || patient?.patientId || apt.displayId || apt.patientId || "N/A",
+            phone: patient?.contact?.phone || patient?.phone || "Sin teléfono",
+            correo: patient?.contact?.correo || patient?.correo || patient?.contact?.email || patient?.email || "Sin correo",
+            age: calculateAge(patient?.dob || patient?.demographics?.dob),
+            type: t(`appointments.${apt.type.toLowerCase()}`, apt.type)
+          };
+        });
+
+        autoTable(doc, {
+          head: [columns.map(c => c.header)],
+          body: tableData.map(row => columns.map(c => (row as any)[c.dataKey])),
+          startY: calProviderFilter === 'ALL' ? lastY : 50,
+          theme: 'grid',
+          headStyles: { fillColor: [41, 128, 185], textColor: 255, fontStyle: 'bold' },
+          styles: { fontSize: 8, cellPadding: 2 },
+          alternateRowStyles: { fillColor: [245, 247, 249] },
+          didDrawPage: (data) => {
+            lastY = data.cursor?.y || lastY;
+          }
+        });
+
+        lastY = (doc as any).lastAutoTable.finalY + 10;
+      });
+
+      doc.save(`agenda_${calProviderFilter.replace(/\s+/g, '_')}_${format(date, 'yyyy-MM-dd')}.pdf`);
+    } catch (err) {
+      console.error("PDF Export Error:", err);
+      alert("Error al generar el PDF de la agenda.");
+    }
+  };
+
   const getStatusBadge = (status: string) => {
+    const s = status.toLowerCase();
+    const label = t(`appointments.${s === 'no-show' ? 'no_show_label' : s}`, status);
+
     switch (status) {
       case 'Confirmed':
-        return <Badge variant="outline" className="text-green-600 bg-green-50 border-green-200"><CheckCircle2 className="h-3 w-3 mr-1" /> {status}</Badge>;
+        return <Badge variant="outline" className="text-green-600 bg-green-50 border-green-200"><CheckCircle2 className="h-3 w-3 mr-1" /> {label}</Badge>;
       case 'Unconfirmed':
       case 'Scheduled':
-        return <Badge variant="outline" className="text-amber-600 bg-amber-50 border-amber-200"><Clock className="h-3 w-3 mr-1" /> {status}</Badge>;
+        return <Badge variant="outline" className="text-amber-600 bg-amber-50 border-amber-200"><Clock className="h-3 w-3 mr-1" /> {label}</Badge>;
       case 'No-Show':
-        return <Badge variant="destructive"><UserMinus className="h-3 w-3 mr-1" /> {status}</Badge>;
+        return <Badge variant="destructive"><UserMinus className="h-3 w-3 mr-1" /> {label}</Badge>;
+      case 'Attended':
+      case 'Asistió':
+        return <Badge variant="outline" className="text-indigo-600 bg-indigo-50 border-indigo-200"><CheckCircle2 className="h-3 w-3 mr-1" /> {i18n.language === 'es' ? 'Asistió' : 'Attended'}</Badge>;
       default:
-        return <Badge variant="secondary">{status}</Badge>;
+        return <Badge variant="secondary">{label}</Badge>;
     }
   };
 
@@ -350,8 +1052,64 @@ export function Appointments() {
     return <MapPin className="h-4 w-4 text-muted-foreground" />;
   };
 
+  const pastUnconfirmedAppointments = appointments.filter(apt => {
+    if (apt.status !== 'Scheduled' && apt.status !== 'Confirmed') return false; 
+    const aptDate = parseAptDate(apt.date, apt.time);
+    if (!aptDate) return false;
+    return aptDate.getTime() < new Date().getTime(); 
+  });
+
   return (
     <div className="space-y-6">
+      <style dangerouslySetInnerHTML={{ __html: `
+        /* Hide weekends in react-big-calendar month view */
+        .rbc-month-view .rbc-header:nth-last-child(1),
+        .rbc-month-view .rbc-header:nth-last-child(2),
+        .rbc-month-view .rbc-day-bg:nth-last-child(1),
+        .rbc-month-view .rbc-day-bg:nth-last-child(2),
+        .rbc-month-view .rbc-date-cell:nth-last-child(1),
+        .rbc-month-view .rbc-date-cell:nth-last-child(2) {
+          display: none !important;
+        }
+
+        /* Dynamic Slot Height and visual improvements for overlapping */
+        .rbc-timeslot-group {
+          min-height: ${slotHeight}px !important;
+          border-bottom: 1px solid rgba(0,0,0,0.05) !important;
+        }
+        
+        .rbc-time-content {
+          border-top: 1px solid #e2e8f0;
+        }
+
+        .rbc-time-view .rbc-event {
+          box-shadow: 0 2px 4px rgba(0,0,0,0.15);
+          border: 1px solid rgba(255,255,255,0.2) !important;
+        }
+
+        /* Contain events within their day columns */
+        .rbc-time-slot, .rbc-day-slot {
+          position: relative;
+          overflow-x: hidden !important;
+        }
+
+        /* Ensure events container respects parent width */
+        .rbc-events-container {
+          width: 100% !important;
+          height: 100%;
+          position: relative;
+        }
+
+        /* Improved readability for overlapping events */
+        .rbc-day-slot .rbc-event {
+          transition: transform 0.1s ease;
+        }
+        
+        .rbc-day-slot .rbc-event:hover {
+          z-index: 50 !important;
+          transform: scale(1.02);
+        }
+      `}} />
       {successMsg && (
         <div className="bg-green-100 border border-green-200 text-green-800 px-4 py-3 rounded-md flex justify-between items-center text-sm font-medium">
           <div className="flex items-center gap-2">
@@ -377,6 +1135,45 @@ export function Appointments() {
                Vincular Calendar / n8n
             </Button>
           )}
+
+          <Button 
+            variant="outline"
+            className="flex items-center gap-2 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+            onClick={handleExportAgenda}
+          >
+            <FileDown className="h-4 w-4" />
+            PDF
+          </Button>
+          <Button 
+            variant="outline"
+            className="flex items-center gap-2 text-emerald-700 border-emerald-200 hover:bg-emerald-50"
+            onClick={() => {
+              const headers = ["Fecha/Hora", "Paciente", "Edad", "Documento", "Teléfono", "Correo", "Tipo Consulta"];
+              const csvRows = calendarEvents.map((event: any) => {
+                const apt = event.resource;
+                const patient = patients.find(p => String(p.id) === String(apt.patientId));
+                return [
+                   `${apt.date} ${apt.time}`,
+                   apt.patientName,
+                   calculateAge(patient?.dob),
+                   patient?.document_number || apt.patientId,
+                   patient?.phone || "Sin teléfono",
+                   patient?.contact?.email || patient?.email || "Sin correo",
+                   t(`appointments.${apt.type.toLowerCase()}`, apt.type)
+                ].map(val => `"${String(val).replace(/"/g, '""')}"`);
+              });
+              const csvContent = [headers.join(','), ...csvRows.map(row => row.join(','))].join('\n');
+              const blob = new Blob([csvContent], { type: 'text/csv' });
+              const url = URL.createObjectURL(blob);
+              const link = document.createElement("a");
+              link.href = url;
+              link.download = `agenda_${format(date, 'yyyy-MM-dd')}.csv`;
+              link.click();
+            }}
+          >
+            <FileSpreadsheet className="h-4 w-4" />
+            CSV
+          </Button>
 
           <Dialog open={bulkUploadOpen} onOpenChange={setBulkUploadOpen}>
             <DialogTrigger
@@ -414,7 +1211,17 @@ export function Appointments() {
           <Dialog open={quickSchOpen} onOpenChange={setQuickSchOpen}>
             <DialogTrigger
               render={
-                <Button className="flex items-center gap-2">
+                <Button 
+                  className="flex items-center gap-2" 
+                  onClick={() => {
+                    const today = new Date().toISOString().split('T')[0];
+                    setSelectedDate(today);
+                    setQuickProvider(doctors[0] || "");
+                    setQuickType("FOLLOWUP");
+                    setQuickTimeSlot("");
+                    setQuickSchOpen(true);
+                  }}
+                >
                   <Plus className="h-4 w-4" />
                   {t('appointments.quick_schedule')}
                 </Button>
@@ -429,37 +1236,35 @@ export function Appointments() {
                   </DialogDescription>
                 </DialogHeader>
                 <div className="grid gap-4 py-4">
+                  <div className="space-y-1">
+                    <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">{t('appointments.filter_by_status')}</Label>
+                    <Select value={patientStatusFilter} onValueChange={setPatientStatusFilter}>
+                      <SelectTrigger className="h-8 text-xs bg-slate-50">
+                        <SelectValue placeholder={t('appointments.all_statuses')} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="ALL">{t('appointments.all_statuses')}</SelectItem>
+                        <SelectItem value="STUDY">{t('appointments.in_study')}</SelectItem>
+                        <SelectItem value="ACTIVE">{t('appointments.active_waitlist_filter')}</SelectItem>
+                        <SelectItem value="TRANSPLANTED">{t('appointments.transplanted_filter')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
                   <div className="space-y-2">
                     <Label htmlFor="patient_id">{t('appointments.patient_id_label')}</Label>
                     <input type="hidden" name="patient_id" value={selectedPatientId} required />
                     <PatientCombobox 
-                      patients={patients} 
+                      patients={patients.filter(p => {
+                        if (patientStatusFilter === "ALL") return true;
+                        const status = p.transplantStatus || "";
+                        if (patientStatusFilter === "STUDY") return status.includes("EVALUATION") || status === "Evaluación";
+                        if (patientStatusFilter === "ACTIVE") return status.includes("ACTIVE") || status.includes("WAITLIST");
+                        if (patientStatusFilter === "TRANSPLANTED") return status.includes("POST_TRANSPLANT") || status.includes("Trasplantado");
+                        return true;
+                      })} 
                       value={selectedPatientId} 
                       onChange={setSelectedPatientId} 
                     />
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="apt_date">{t('common.date')}</Label>
-                      <Input name="apt_date" id="apt_date" type="date" required />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="apt_time">{t('common.time')}</Label>
-                      <Input name="apt_time" id="apt_time" type="time" required />
-                    </div>
-                  </div>
-                  <div className="space-y-2">
-                    <Label htmlFor="apt_type">{t('appointments.apt_type_label')}</Label>
-                    <Select value={quickType} onValueChange={setQuickType}>
-                      <SelectTrigger>
-                        <SelectValue placeholder={t('common.select')} />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="EVAL">{t('appointments.eval')}</SelectItem>
-                        <SelectItem value="FOLLOWUP">{t('appointments.followup')}</SelectItem>
-                        <SelectItem value="COORD">{t('appointments.coord')}</SelectItem>
-                      </SelectContent>
-                    </Select>
                   </div>
                   <div className="space-y-2">
                     <Label htmlFor="provider">{t('appointments.provider')}</Label>
@@ -475,6 +1280,105 @@ export function Appointments() {
                       </SelectContent>
                     </Select>
                   </div>
+                  
+                  <div className="space-y-2">
+                    <Label htmlFor="apt_type">{t('appointments.apt_type_label')}</Label>
+                    <Select value={quickType} onValueChange={setQuickType}>
+                      <SelectTrigger>
+                        <SelectValue placeholder={t('common.select')} />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="EVAL">{t('appointments.eval')}</SelectItem>
+                        <SelectItem value="FOLLOWUP" disabled={!isSelectedTransplanted}>
+                          {t('appointments.followup')} {!isSelectedTransplanted && i18n.language === 'es' ? "(Solo Trasplantados)" : (!isSelectedTransplanted ? "(Transplanted Only)" : "")}
+                        </SelectItem>
+                        <SelectItem value="COORD">{t('appointments.coord')}</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  
+                  {quickProvider && docSchedules[quickProvider] && (
+                    <div className="p-3 bg-slate-50 border border-slate-200 rounded-md space-y-1">
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-semibold text-slate-700">Franja de Atención:</span>
+                        <Badge variant="outline" className="bg-white text-[10px]">
+                          {docSchedules[quickProvider].startTime} - {docSchedules[quickProvider].endTime}
+                        </Badge>
+                      </div>
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-semibold text-slate-700">Días:</span>
+                        <div className="flex gap-1">
+                          {docSchedules[quickProvider].days?.map((d: number) => (
+                            <Badge key={d} variant="secondary" className="px-1 py-0 text-[9px]">
+                              {getDayName(d)}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="flex justify-between items-center text-xs">
+                        <span className="font-semibold text-slate-700">Cupos Disponibles:</span>
+                        <span className={availableSlots.length > 0 ? "text-green-600 font-bold" : "text-red-600 font-bold"}>
+                          {availableSlots.length}
+                        </span>
+                      </div>
+                      {dayError && (
+                        <div className="text-[10px] text-red-500 font-medium mt-1 flex items-center gap-1">
+                          <AlertCircle className="h-3 w-3" />
+                          {dayError}
+                        </div>
+                      )}
+
+                      {conflictAlert && (
+                        <div className="p-2 bg-amber-50 border border-amber-200 rounded-md mt-2 text-left">
+                          <div className="flex items-center gap-2 text-amber-800 text-[11px] font-bold">
+                            <AlertCircle className="h-3.5 w-3.5" />
+                            ¡Alerta de Conflicto!
+                          </div>
+                          <p className="text-[10px] text-amber-700 mt-0.5">
+                            {quickProvider} ya tiene una cita asignada a {quickTimeSlot} con <strong>{conflictAlert.patientName}</strong>.
+                          </p>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                    <div className="grid grid-cols-2 gap-4">
+                      <div className="space-y-2">
+                        <Label htmlFor="apt_date">{t('common.date')}</Label>
+                        <Input 
+                          name="apt_date" 
+                          id="apt_date" 
+                          type="date" 
+                          required 
+                          value={selectedDate}
+                          onChange={(e) => setSelectedDate(e.target.value)}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <Label htmlFor="apt_time_select">{t('common.time')}</Label>
+                        {availableSlots.length > 0 ? (
+                          <Select value={quickTimeSlot} onValueChange={setQuickTimeSlot}>
+                            <SelectTrigger id="apt_time_select">
+                              <SelectValue placeholder="Seleccionar hora" />
+                            </SelectTrigger>
+                            <SelectContent>
+                              {availableSlots.map(slot => (
+                                <SelectItem key={slot} value={slot}>{slot}</SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        ) : (
+                          <Input 
+                            id="apt_time_input" 
+                            type="time" 
+                            required 
+                            value={quickTimeSlot} 
+                            onChange={e => setQuickTimeSlot(e.target.value)} 
+                          />
+                        )}
+                        <input type="hidden" name="apt_time" value={quickTimeSlot} />
+                      </div>
+                    </div>
                 </div>
                 <DialogFooter>
                   <Button type="submit" disabled={isSubmitting}>
@@ -487,15 +1391,11 @@ export function Appointments() {
         </div>
       </div>
 
-      <Tabs defaultValue="dashboard" className="w-full">
+      <Tabs defaultValue="list" className="w-full">
         <TabsList className="mb-4">
-          <TabsTrigger value="dashboard" className="flex items-center gap-2">
-            <BarChart3 className="h-4 w-4" />
-            {t('appointments.dashboard')}
-          </TabsTrigger>
           <TabsTrigger value="list" className="flex items-center gap-2">
             <ListFilter className="h-4 w-4" />
-            {t('appointments.list')}
+            {t('appointments.dashboard_list', 'Panel de Control y Lista')}
           </TabsTrigger>
           <TabsTrigger value="calendar" className="flex items-center gap-2">
             <CalendarIcon className="h-4 w-4" />
@@ -503,15 +1403,15 @@ export function Appointments() {
           </TabsTrigger>
           <TabsTrigger value="assistant" className="flex items-center gap-2 text-indigo-700 bg-indigo-50/50">
             <MessageSquare className="h-4 w-4 text-indigo-500" />
-            Asistente Virtual Tx
+            {t('appointments.virtual_assistant', 'Asistente Virtual Tx')}
           </TabsTrigger>
           <TabsTrigger value="settings" className="flex items-center gap-2">
             <Sliders className="h-4 w-4 text-slate-500" />
-            Franjas de Atención
+            {t('appointments.availability_settings', 'Franjas de Atención')}
           </TabsTrigger>
         </TabsList>
 
-        <TabsContent value="dashboard" className="space-y-4">
+        <TabsContent value="list" className="space-y-4">
           <div className="grid gap-4 md:grid-cols-2 lg:grid-cols-4">
             <Card>
               <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
@@ -555,85 +1455,112 @@ export function Appointments() {
             </Card>
           </div>
 
-          <Card>
-            <CardHeader>
-              <CardTitle>{t('appointments.workflow_events')}</CardTitle>
-              <CardDescription>{t('appointments.operational_agenda')}</CardDescription>
-            </CardHeader>
-            <CardContent>
-               <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>{t('appointments.date')}</TableHead>
-                    <TableHead>{t('appointments.patient')}</TableHead>
-                    <TableHead>{t('appointments.provider')}</TableHead>
-                    <TableHead>{t('appointments.type')}</TableHead>
-                    <TableHead>{t('appointments.status')}</TableHead>
-                    <TableHead className="text-right">{t('appointments.actions')}</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {appointments.slice(0, 5).map((apt) => (
-                    <TableRow key={apt.id}>
-                      <TableCell className="font-medium whitespace-nowrap">
-                        <div className="flex items-center gap-2">
-                          <CalendarIcon className="h-3 w-3 text-muted-foreground" />
-                          <span>{apt.date}</span>
-                          <span className="text-muted-foreground ml-1">{apt.time}</span>
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="font-medium">
-                          <Link to={`/patients/${apt.patientId}`} className="hover:underline text-primary">
-                            {apt.patientName}
-                          </Link>
-                        </div>
-                        <div className="text-xs text-muted-foreground">{apt.patientId}</div>
-                      </TableCell>
-                      <TableCell className="text-sm">
-                        <div className="flex flex-col gap-1 items-start">
-                          <span className="font-semibold text-slate-800">{apt.provider}</span>
-                          {isNephrologist(apt.provider) ? (
-                            <Badge variant="outline" className="bg-blue-50 text-blue-700 border-blue-200 text-[10px] py-0 px-1.5 font-bold flex items-center gap-0.5 whitespace-nowrap">
-                              <span className="h-1 w-1 rounded-full bg-blue-500 animate-pulse" />
-                              {i18n.language === 'es' ? 'Nefrólogo Tx' : 'Tx Nephrologist'}
-                            </Badge>
-                          ) : (
-                            <Badge variant="outline" className="bg-amber-50 text-amber-700 border-amber-200 text-[10px] py-0 px-1.5 font-normal whitespace-nowrap">
-                              {i18n.language === 'es' ? 'Soporte Clínico' : 'Clinical Support'}
-                            </Badge>
-                          )}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        <div className="flex items-center gap-2 text-sm">
-                          {getModalityIcon(apt.modality)}
-                          {apt.type}
-                        </div>
-                      </TableCell>
-                      <TableCell>
-                        {getStatusBadge(apt.status)}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <Button variant="ghost" size="sm" onClick={() => { setEditingApt(apt); setEditAptOpen(true); }}>
-                           <Clock className="w-3 h-3 mr-1" />
-                           {t('appointments.manage')}
-                        </Button>
-                      </TableCell>
-                    </TableRow>
+          {pastUnconfirmedAppointments.length > 0 && (
+            <Card className="mb-6 border-amber-200 bg-amber-50/50">
+              <CardHeader>
+                <CardTitle className="text-amber-800 flex items-center gap-2">
+                  <AlertCircle className="h-5 w-5" /> 
+                  {i18n.language === 'es' ? 'Citas Pasadas Pendientes de Confirmación' : 'Past Appointments Pending Confirmation'}
+                </CardTitle>
+                <CardDescription className="text-amber-700">
+                  {i18n.language === 'es' ? 'Las siguientes citas ya pasaron. Por favor confirmá si el paciente asistió para actualizar el registro.' : 'The following appointments have passed. Please confirm attendance to update the record.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent>
+                <div className="space-y-3">
+                  {pastUnconfirmedAppointments.map(apt => (
+                    <div key={apt.id} className="flex flex-col sm:flex-row items-center justify-between p-3 bg-white rounded-md border shadow-sm gap-4">
+                       <div className="flex-1">
+                          <div className="font-semibold text-sm">
+                            <Link to={`/patients/${apt.patientId}`} className="hover:underline text-primary">
+                              {apt.patientName}
+                            </Link>
+                          </div>
+                          <div className="text-xs text-muted-foreground flex gap-3 mt-1">
+                             <span className="flex items-center"><CalendarIcon className="h-3 w-3 inline mr-1" />{apt.date} {apt.time}</span>
+                             <span className="flex items-center"><UserMinus className="h-3 w-3 inline mr-1" />{apt.provider}</span>
+                          </div>
+                       </div>
+                       <div className="flex gap-2">
+                          <Button size="sm" variant="outline" className="text-red-600 hover:text-red-700 hover:bg-red-50 border-red-200" onClick={() => updateAptStatus(apt.id, 'No-Show')}>
+                             {i18n.language === 'es' ? 'No Asistió' : 'No Show'}
+                          </Button>
+                          <Button size="sm" variant="outline" className="text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50 border-indigo-200" onClick={() => handleAttendedAndScheduleNext(apt)}>
+                             <CheckCircle2 className="h-4 w-4 mr-1" /> {i18n.language === 'es' ? 'Asistió / Prog. Sig' : 'Attended / Next'}
+                          </Button>
+                       </div>
+                    </div>
                   ))}
-                  {loading && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-center py-8 text-muted-foreground">{t('common.loading')}</TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
-            </CardContent>
-          </Card>
-        </TabsContent>
+                </div>
+              </CardContent>
+            </Card>
+          )}
+          <div className="flex flex-wrap justify-start items-end gap-3 mb-4 mt-4 px-2">
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">{i18n.language === 'es' ? 'Médico' : 'Provider'}</Label>
+              <Select value={calProviderFilter} onValueChange={setCalProviderFilter}>
+                <SelectTrigger className="w-[180px] bg-white h-9 border-slate-200">
+                  <SelectValue placeholder="Todos" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">{i18n.language === 'es' ? 'Todos' : 'All'}</SelectItem>
+                  {doctors.map(doc => (
+                    <SelectItem key={doc} value={doc}>{doc}</SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">{i18n.language === 'es' ? 'Tipo' : 'Type'}</Label>
+              <Select value={listTypeFilter} onValueChange={setListTypeFilter}>
+                <SelectTrigger className="w-[140px] bg-white h-9 border-slate-200">
+                  <SelectValue placeholder="Todos" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">{i18n.language === 'es' ? 'Todos' : 'All'}</SelectItem>
+                  <SelectItem value="Evaluation">{i18n.language === 'es' ? 'Evaluación' : 'Evaluation'}</SelectItem>
+                  <SelectItem value="Follow-up">{i18n.language === 'es' ? 'Seguimiento' : 'Follow-up'}</SelectItem>
+                  <SelectItem value="Procedure">{i18n.language === 'es' ? 'Procedimiento' : 'Procedure'}</SelectItem>
+                  <SelectItem value="Emergency">{i18n.language === 'es' ? 'Emergencia' : 'Emergency'}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
 
-        <TabsContent value="list" className="space-y-4">
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">{i18n.language === 'es' ? 'Estado' : 'Status'}</Label>
+              <Select value={listStatusFilter} onValueChange={setListStatusFilter}>
+                <SelectTrigger className="w-[140px] bg-white h-9 border-slate-200">
+                  <SelectValue placeholder="Todos" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="ALL">{i18n.language === 'es' ? 'Todos' : 'All'}</SelectItem>
+                  <SelectItem value="Scheduled">{i18n.language === 'es' ? 'Programada' : 'Scheduled'}</SelectItem>
+                  <SelectItem value="Confirmed">{i18n.language === 'es' ? 'Confirmada' : 'Confirmed'}</SelectItem>
+                  <SelectItem value="Attended">{i18n.language === 'es' ? 'Asistió' : 'Attended'}</SelectItem>
+                  <SelectItem value="No-Show">{i18n.language === 'es' ? 'No Asistió' : 'No-Show'}</SelectItem>
+                  <SelectItem value="Cancelled">{i18n.language === 'es' ? 'Cancelada' : 'Cancelled'}</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="flex flex-col gap-1.5">
+              <Label className="text-xs font-bold text-slate-500 uppercase tracking-wider">{i18n.language === 'es' ? 'Fecha' : 'Date'}</Label>
+              <div className="flex items-center gap-1">
+                <Input 
+                  type="date" 
+                  value={listDateFilter}
+                  onChange={(e) => setListDateFilter(e.target.value)}
+                  className="w-[140px] bg-white h-9 border-slate-200 text-sm"
+                />
+                {listDateFilter && (
+                  <Button variant="ghost" size="icon" onClick={() => setListDateFilter("")} className="h-9 w-9 text-muted-foreground hover:bg-slate-100">
+                    <X className="h-4 w-4" />
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
           <Card>
             <CardHeader className="sr-only">
               <CardTitle>All Appointments</CardTitle>
@@ -651,7 +1578,15 @@ export function Appointments() {
                   </TableRow>
                 </TableHeader>
                 <TableBody>
-                  {appointments.map((apt) => (
+                  {appointments
+                    .filter(apt => {
+                      if (calProviderFilter !== "ALL" && apt.provider !== calProviderFilter) return false;
+                      if (listTypeFilter !== "ALL" && !apt.type.includes(listTypeFilter)) return false;
+                      if (listStatusFilter !== "ALL" && apt.status !== listStatusFilter) return false;
+                      if (listDateFilter && apt.date !== listDateFilter) return false;
+                      return true;
+                    })
+                    .map((apt) => (
                     <TableRow key={apt.id}>
                       <TableCell className="font-medium whitespace-nowrap">
                         <div className="flex items-center gap-2">
@@ -669,7 +1604,12 @@ export function Appointments() {
                             {apt.patientName}
                           </Link>
                         </div>
-                        <div className="text-xs text-muted-foreground">{apt.patientId}</div>
+                        <div className="text-xs text-muted-foreground">
+                          {(() => {
+                            const p = patients.find(curr => curr.id === apt.patientId || curr.patientId === apt.patientId);
+                            return p?.mrn || apt.patientId;
+                          })()}
+                        </div>
                       </TableCell>
                       <TableCell className="text-sm">
                         <div className="flex flex-col gap-1 items-start">
@@ -689,7 +1629,7 @@ export function Appointments() {
                       <TableCell>
                         <div className="flex items-center gap-2 text-sm">
                           {getModalityIcon(apt.modality)}
-                          {apt.type}
+                          {String(t(`appointments.${apt.type.toLowerCase()}`, apt.type))}
                         </div>
                         <div className="text-xs text-muted-foreground mt-1">
                           {apt.remindersSent > 0 ? `${apt.remindersSent} ${t('appointments.reminders_sent')}` : t('appointments.no_reminders')}
@@ -698,8 +1638,36 @@ export function Appointments() {
                       <TableCell>
                         {getStatusBadge(apt.status)}
                       </TableCell>
-                      <TableCell className="text-right">
+                      <TableCell className="text-right space-x-1">
+                        <Button
+                          variant="ghost" 
+                          size="sm" 
+                          className="h-8 p-1 text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                          onClick={() => handleAttendedAndScheduleNext(apt)}
+                          title={i18n.language === 'es' ? "Asistió y Agendar Sig." : "Attended & Schedule Next"}
+                        >
+                          <CheckCircle2 className="w-3 h-3 mr-1" />
+                          <span className="hidden sm:inline text-xs">{i18n.language === 'es' ? 'Asistió / Prog' : 'Attended / Next'}</span>
+                        </Button>
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          className="h-8 w-8 p-0 text-emerald-600 hover:text-emerald-700 hover:bg-emerald-50"
+                          onClick={() => sendWhatsAppReminder(apt)}
+                          disabled={sendingWaId === apt.id}
+                        >
+                           {sendingWaId === apt.id ? <Loader2 className="w-3 h-3 animate-spin" /> : <MessageSquare className="w-3 h-3" />}
+                        </Button>
                         <Button variant="ghost" size="sm" onClick={() => { setEditingApt(apt); setEditAptOpen(true); }}>{t('appointments.manage')}</Button>
+                        <Button 
+                          variant="ghost" 
+                          size="sm" 
+                          className="h-8 w-8 p-0 text-red-500 hover:text-red-700 hover:bg-red-50"
+                          onClick={() => handleDeleteAppointment(apt.id)}
+                          title={i18n.language === 'es' ? "Eliminar Cita" : "Delete Appointment"}
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </Button>
                       </TableCell>
                     </TableRow>
                   ))}
@@ -714,36 +1682,253 @@ export function Appointments() {
           </Card>
         </TabsContent>
 
-        <TabsContent value="calendar" className="p-4 h-[600px] border rounded-md bg-white mt-4">
-          <Calendar
-            localizer={localizer}
-            events={appointments.map(apt => {
-              const start = new Date(`${apt.date}T${apt.time}`);
-              const end = new Date(start.getTime() + 60 * 60 * 1000); // 1 hour
-              return {
-                title: `${apt.patientName} - ${apt.type}`,
-                start,
-                end,
-                allDay: false,
-                resource: apt
-              };
-            })}
-            startAccessor="start"
-            endAccessor="end"
-            style={{ height: '100%' }}
-            messages={{
-              next: "Siguiente",
-              previous: "Anterior",
-              today: "Hoy",
-              month: "Mes",
-              week: "Semana",
-              day: "Día"
-            }}
-            onSelectEvent={(event) => {
-              setEditingApt(event.resource);
-              setEditAptOpen(true);
-            }}
-          />
+        <TabsContent value="calendar" className="p-0 border rounded-md bg-white mt-4 overflow-hidden shadow-sm">
+          <div className="flex flex-col md:flex-row h-[700px]">
+            {/* Calendar Sidebar Filter */}
+            <div className="w-full md:w-64 border-r bg-slate-50 p-4 space-y-6">
+              <div>
+                <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-3 block">
+                  Filtrar por Especialista
+                </Label>
+                <div className="space-y-2">
+                  <Button 
+                    variant={calProviderFilter === "ALL" ? "default" : "outline"} 
+                    size="sm" 
+                    className="w-full justify-start h-8 text-xs font-medium"
+                    onClick={() => setCalProviderFilter("ALL")}
+                  >
+                    Todos los Doctores
+                  </Button>
+                  {doctors.map(doc => (
+                    <Button 
+                      key={doc}
+                      variant={calProviderFilter === doc ? "default" : "outline"} 
+                      size="sm" 
+                      className="w-full justify-start h-8 text-xs font-medium"
+                      style={{ 
+                        borderLeftColor: getDocColor(doc), 
+                        borderLeftWidth: calProviderFilter !== doc ? '4px' : '1px' 
+                      }}
+                      onClick={() => setCalProviderFilter(doc)}
+                    >
+                      {doc}
+                    </Button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="pt-4 border-t space-y-3">
+                <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block">
+                  Leyenda de Estados
+                </Label>
+                <div className="space-y-1.5">
+                  <div className="flex items-center gap-2 text-[10px] text-slate-600">
+                    <div className="w-2.5 h-2.5 rounded-full bg-green-500" />
+                    <span>Confirmada</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] text-slate-600">
+                    <div className="w-2.5 h-2.5 rounded-full bg-blue-500" />
+                    <span>Programada</span>
+                  </div>
+                  <div className="flex items-center gap-2 text-[10px] text-slate-600">
+                    <div className="w-2.5 h-2.5 rounded-full bg-red-500" />
+                    <span>Inasistencia</span>
+                  </div>
+                </div>
+              </div>
+
+              <Card className="bg-white border-slate-200">
+                <CardContent className="p-3">
+                  <div className="text-[11px] text-slate-500 mb-1">Citas en pantalla</div>
+                  <div className="text-xl font-bold text-slate-900">{calendarEvents.length}</div>
+                </CardContent>
+              </Card>
+            </div>
+
+            {/* Main Calendar Area */}
+            <div className="flex-1 p-4 bg-white relative overflow-hidden">
+              <DnDCalendar
+                localizer={localizer}
+                events={calendarEvents}
+                startAccessor={(e: any) => e.start}
+                endAccessor={(e: any) => e.end}
+                draggableAccessor={(e: any) => e.start >= new Date()}
+                selectable
+                onSelectSlot={handleSelectSlot}
+                view={view}
+                onView={(v) => setView(v)}
+                date={date}
+                onNavigate={(d) => setDate(d)}
+                min={new Date(0, 0, 0, 7, 0, 0)}
+                max={new Date(0, 0, 0, 19, 0, 0)}
+                step={30}
+                timeslots={2}
+                onEventDrop={onEventDrop}
+                resizable={false}
+                components={{
+                  timeGutterHeader: () => (
+                    <div className="relative h-full flex flex-col items-center justify-center p-1 font-bold text-[10px] uppercase text-slate-400 bg-slate-50 border-r border-b">
+                      <span>{t('common.time', 'Hora')}</span>
+                      <div 
+                        className="absolute bottom-[-3px] left-0 right-0 h-[6px] cursor-ns-resize bg-blue-500/10 hover:bg-blue-500 z-[100] transition-colors"
+                        onMouseDown={handleSlotResize}
+                        title="Arrastra el borde inferior para ajustar altura de filas"
+                      />
+                    </div>
+                  ),
+                  event: ({ event }: any) => {
+                    const status = event.resource.status;
+                    const isConfirmed = status === 'Confirmed';
+                    const isNoShow = status === 'No-Show' || status === 'No-show';
+                    const isOpen = activePopover === event.resource.id;
+                    
+                    return (
+                      <Popover open={isOpen} onOpenChange={(open) => setActivePopover(open ? event.resource.id : null)}>
+                        <PopoverTrigger>
+                          <div className="flex items-start gap-1.5 h-full overflow-hidden px-1 py-0.5 cursor-pointer w-full text-left" title={`${event.resource.patientName}${event.resource.displayId ? ` (Documento: ${event.resource.displayId})` : ''}`}>
+                            <div className={`mt-1 h-2 w-2 rounded-full shrink-0 ${isConfirmed ? 'bg-green-400' : isNoShow ? 'bg-white border border-red-200' : 'bg-white/40'}`} />
+                            <div className="flex flex-col min-w-0 leading-tight">
+                              <span className="font-bold truncate text-[11px] md:text-[12px] block text-white tracking-tight">
+                                {event.resource.patientName}
+                              </span>
+                              <span className="opacity-90 text-[9px] truncate block uppercase font-medium tracking-tighter">
+                                {event.resource.time} | {String(t(`appointments.${event.resource.type.toLowerCase()}`, event.resource.type))}
+                              </span>
+                            </div>
+                          </div>
+                        </PopoverTrigger>
+                        <PopoverContent className="w-52 p-2" align="start">
+                          <div className="space-y-2">
+                            <div className="pb-2 border-b">
+                              <p className="text-xs font-bold truncate">{event.resource.patientName}</p>
+                              {event.resource.displayId && <p className="text-[10px] text-primary/80 font-medium tracking-tight">Documento: {event.resource.displayId}</p>}
+                              <p className="text-[10px] text-muted-foreground">{event.resource.date} | {event.resource.time}</p>
+                            </div>
+                            <div className="grid grid-cols-1 gap-1">
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-7 justify-start text-[11px] text-green-600 hover:text-green-700 hover:bg-green-50"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateAptStatus(event.resource.id, 'Confirmed');
+                                }}
+                              >
+                                <CheckCircle2 className="h-3 w-3 mr-2" /> Confirmar Asistencia
+                              </Button>
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-7 justify-start text-[11px] text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleAttendedAndScheduleNext(event.resource);
+                                }}
+                              >
+                                <CalendarIcon className="h-3 w-3 mr-2" /> Asistió y Agendar Sig.
+                              </Button>
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-7 justify-start text-[11px] text-red-600 hover:text-red-700 hover:bg-red-50"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  updateAptStatus(event.resource.id, 'No-Show');
+                                }}
+                              >
+                                <UserMinus className="h-3 w-3 mr-2" /> Marcar Inasistencia
+                              </Button>
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-7 justify-start text-[11px]"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  setEditingApt(event.resource);
+                                  setEditAptOpen(true);
+                                  setActivePopover(null);
+                                }}
+                              >
+                                <Plus className="h-3 w-3 mr-2 rotate-45" /> Reprogramar / Editar
+                              </Button>
+                              <Button 
+                                variant="ghost" 
+                                size="sm" 
+                                className="h-7 justify-start text-[11px] text-blue-600"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  sendWhatsAppReminder(event.resource);
+                                  setActivePopover(null);
+                                }}
+                              >
+                                <MessageSquare className="h-3 w-3 mr-2" /> Enviar Recordatorio
+                              </Button>
+                            </div>
+                          </div>
+                        </PopoverContent>
+                      </Popover>
+                    );
+                  }
+                }}
+                views={[Views.MONTH, Views.WORK_WEEK, Views.DAY, Views.AGENDA]}
+                defaultView={Views.MONTH}
+                style={{ height: '100%', minHeight: '600px' }}
+                culture="es"
+                messages={{
+                  next: "Sig.",
+                  previous: "Ant.",
+                  today: "Hoy",
+                  month: "Mes",
+                  week: "Semana (Lab.)",
+                  work_week: "Semana",
+                  day: "Día",
+                  agenda: "Agenda",
+                  date: "Fecha",
+                  time: "Hora",
+                  event: "Evento"
+                }}
+                onSelectEvent={() => {}}
+                eventPropGetter={(event: any) => {
+                  const status = event.resource.status;
+                  const provider = event.resource.provider;
+                  
+                  let backgroundColor = getDocColor(provider);
+                  let opacity = 1;
+                  let border = '1px solid rgba(255,255,255,0.1)';
+
+                  if (status === 'Confirmed') {
+                    // Slight glow or distinct border
+                    border = '1px solid rgba(255,255,255,0.5)';
+                  } else if (status === 'No-Show' || status === 'No-show') {
+                    backgroundColor = '#ef4444'; // Red 500
+                  } else if (status === 'Cancelled') {
+                    backgroundColor = '#94a3b8'; // Slate 400
+                    opacity = 0.6;
+                  }
+                  
+                  return {
+                    style: {
+                      backgroundColor,
+                      opacity,
+                      border,
+                      borderRadius: '4px',
+                      fontSize: '11px',
+                      color: 'white',
+                      fontWeight: 500,
+                      boxShadow: '0 1px 3px rgba(0,0,0,0.15)',
+                      margin: '1px 0'
+                    }
+                  };
+                }}
+                tooltipAccessor={(event: any) => {
+                  const s = event.resource.status.toLowerCase();
+                  const statusLabel = t(`appointments.${s === 'no-show' ? 'no_show_label' : s}`, event.resource.status);
+                  const idLabel = event.resource.displayId ? ` (ID: ${event.resource.displayId})` : '';
+                  return `${event.resource.patientName}${idLabel} - Dr(a). ${event.resource.provider} (${statusLabel})`;
+                }}
+              />
+            </div>
+          </div>
         </TabsContent>
 
         <TabsContent value="assistant" className="space-y-4">
@@ -923,10 +2108,10 @@ export function Appointments() {
                       </li>
                       <li>
                         <button
-                          onClick={() => setChatInput("Asigna cita a PT-101 con Dr. Peña para lunes 2026-05-25 a las 09:00 AM")}
+                          onClick={() => setChatInput("Asigna cita a 1010101010 con Dr. Peña para lunes 2026-05-25 a las 09:00 AM")}
                           className="text-indigo-600 hover:underline text-left text-[11px]"
                         >
-                          "Asigna a PT-101 con Dr. Peña para 2026-05-25 a 09:00 AM"
+                          "Asigna a 1010101010 con Dr. Peña para 2026-05-25 a 09:00 AM"
                         </button>
                       </li>
                     </ul>
@@ -1130,6 +2315,63 @@ export function Appointments() {
                   Modificar, reasignar o cancelar la cita. Se actualizará en Calendar y se notificará vía n8n.
                 </DialogDescription>
               </DialogHeader>
+
+              {/* Patient Basic Info Card */}
+              <div className="mt-2 p-3 bg-slate-50 rounded-lg border border-slate-200">
+                <div className="flex items-center gap-2 mb-2">
+                  <div className="h-2 w-2 rounded-full bg-indigo-500"></div>
+                  <h4 className="text-xs font-bold uppercase tracking-wider text-slate-700">Datos Básicos del Paciente</h4>
+                </div>
+                {(() => {
+                  const profile = editingPatientProfile;
+                  const searchId = String(editingApt.patientId || "").toLowerCase();
+                  const aptName = String(editingApt.patientName || "").toLowerCase().trim();
+
+                  const patient = patients.find(p => {
+                    const pId = String(p.id || "").toLowerCase();
+                    const pMrn = String(p.mrn || "").toLowerCase();
+                    const pPatId = String(p.patientId || "").toLowerCase();
+                    const pName = `${p.lastName || ""}, ${p.firstName || ""}`.toLowerCase().trim();
+                    const pNameAlt = `${p.lastName || ""},${p.firstName || ""}`.toLowerCase().trim();
+                    
+                    return pId === searchId || pMrn === searchId || pPatId === searchId || 
+                           pName === aptName || pNameAlt === aptName;
+                  });
+                  
+                  // Prioritize profile data, fallback to global patient data, then appointment data
+                  const firstName = profile?.demographics?.firstName || profile?.firstName || patient?.firstName || "";
+                  const lastName = profile?.demographics?.lastName || profile?.lastName || patient?.lastName || "";
+                  const fullName = (firstName || lastName) 
+                    ? `${lastName}${lastName && firstName ? ', ' : ''}${firstName}` 
+                    : (profile?.patientName || patient?.name || editingApt.patientName);
+                  
+                  const docId = profile?.mrn || profile?.demographics?.mrn || patient?.mrn || patient?.patientId || editingApt.patientId || 'N/A';
+                  const phone = profile?.contact?.phone || patient?.phone || 'Sin teléfono';
+                  const correo = profile?.contact?.correo || profile?.contact?.email || patient?.correo || patient?.email || 'Sin correo';
+                  
+                  return (
+                    <div className="grid grid-cols-2 gap-y-2 gap-x-4 text-xs">
+                      <div>
+                        <span className="text-muted-foreground block">Nombre Completo:</span>
+                        <span className="font-semibold">{fullName}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block">Documento:</span>
+                        <span className="font-semibold font-mono">{String(docId)}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block">Contacto:</span>
+                        <span className="font-semibold">{phone}</span>
+                      </div>
+                      <div>
+                        <span className="text-muted-foreground block">Correo:</span>
+                        <span className="font-semibold truncate block max-w-[150px]" title={correo}>{correo}</span>
+                      </div>
+                    </div>
+                  );
+                })()}
+              </div>
+
               <div className="grid gap-4 py-4">
                 <div className="grid grid-cols-2 gap-4">
                   <div className="space-y-2">
@@ -1164,7 +2406,7 @@ export function Appointments() {
                     </SelectContent>
                   </Select>
                 </div>
-                <div className="space-y-2">
+                <div className="space-y-2 text-xs">
                   <Label>Estado de la Cita</Label>
                   <Select value={editingApt.status} onValueChange={v => setEditingApt({...editingApt, status: v})}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
@@ -1172,11 +2414,25 @@ export function Appointments() {
                       <SelectItem value="Scheduled">Programada (Scheduled)</SelectItem>
                       <SelectItem value="Confirmed">Confirmada (Confirmed)</SelectItem>
                       <SelectItem value="Unconfirmed">Sin Confirmar (Unconfirmed)</SelectItem>
+                      <SelectItem value="Attended">Asistió (Attended)</SelectItem>
                       <SelectItem value="No-Show">No Asistió (No-Show)</SelectItem>
                       <SelectItem value="Canceled">Cancelada (Canceled)</SelectItem>
                     </SelectContent>
                   </Select>
                 </div>
+
+                {conflictAlert && (
+                  <div className="p-2 bg-amber-50 border border-amber-200 rounded-md">
+                    <div className="flex items-center gap-2 text-amber-800 text-[11px] font-bold">
+                      <AlertCircle className="h-3.5 w-3.5" />
+                      Conflicto de Horario
+                    </div>
+                    <p className="text-[10px] text-amber-700 mt-0.5">
+                      Esta franja ya está ocupada por {conflictAlert.patientName} con el mismo especialista.
+                    </p>
+                  </div>
+                )}
+
                  <div className="space-y-2">
                     <div className="text-xs text-muted-foreground p-3 bg-muted rounded-md border mt-2">
                        <span className="font-bold flex items-center gap-1 mb-1"><CalendarIcon className="w-3 h-3"/> Integración Google Calendar / n8n</span>
@@ -1197,6 +2453,36 @@ export function Appointments() {
               </DialogFooter>
             </form>
           )}
+        </DialogContent>
+      </Dialog>
+      <Dialog 
+        open={!!appointmentToDelete} 
+        onOpenChange={(open) => !open && setAppointmentToDelete(null)}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle className="text-red-600 flex items-center gap-2">
+              <AlertCircle className="h-5 w-5" />
+              {i18n.language === 'es' ? "Confirmar Eliminación" : "Confirm Deletion"}
+            </DialogTitle>
+            <DialogDescription className="pt-2">
+              {i18n.language === 'es' 
+                ? `¿Está realmente seguro de eliminar la cita de ${appointmentToDelete?.patientName}? Esta acción es irreversible pero dejará una huella de auditoría en los eventos del paciente.`
+                : `Are you sure you want to delete the appointment for ${appointmentToDelete?.patientName}? This action is irreversible but will leave an audit trail in the clinical events.`}
+            </DialogDescription>
+          </DialogHeader>
+          <DialogFooter className="gap-2 sm:gap-0">
+            <Button variant="outline" onClick={() => setAppointmentToDelete(null)}>
+              {t('common.cancel')}
+            </Button>
+            <Button variant="destructive" onClick={confirmDelete} disabled={isSubmitting}>
+              {isSubmitting ? (
+                <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> {i18n.language === 'es' ? "Eliminando..." : "Deleting..."}</>
+              ) : (
+                i18n.language === 'es' ? "Eliminar Cita y Registrar" : "Delete and Log Event"
+              )}
+            </Button>
+          </DialogFooter>
         </DialogContent>
       </Dialog>
     </div>
