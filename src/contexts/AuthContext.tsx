@@ -2,7 +2,9 @@ import React, { createContext, useContext, useEffect, useState } from 'react';
 import { 
   User, 
   onAuthStateChanged, 
-  signInWithPopup, 
+  signInWithRedirect,
+  signInWithPopup,
+  getRedirectResult,
   GoogleAuthProvider, 
   signOut 
 } from 'firebase/auth';
@@ -36,6 +38,15 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         return prev;
       });
     }, 8000);
+
+    // Handle redirect result after Google sign-in redirect
+    getRedirectResult(auth).then((result) => {
+      if (result) {
+        console.log("[Auth] Redirect result received:", result.user.email);
+      }
+    }).catch((error) => {
+      console.error("[Auth] Redirect result error:", error);
+    });
 
     const unsubscribe = onAuthStateChanged(auth, async (user) => {
       console.log("[Auth] State changed:", user ? `Logged in as ${user.email}` : "Logged out");
@@ -121,9 +132,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const loginWithGoogle = async () => {
     const provider = new GoogleAuthProvider();
     try {
-      await signInWithPopup(auth, provider);
-    } catch (error) {
-      console.error("Login failed", error);
+      await signInWithRedirect(auth, provider);
+    } catch (error: any) {
+      console.error("Login failed:", error);
+      // Fallback to popup if redirect fails (e.g. in desktop browsers)
+      if (error?.code !== 'auth/redirect-cancelled-by-user') {
+        try {
+          await signInWithPopup(auth, provider);
+        } catch (popupError) {
+          console.error("Popup login also failed:", popupError);
+        }
+      }
     }
   };
 
