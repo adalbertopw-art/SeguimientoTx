@@ -10,7 +10,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@
 import { Switch } from "@/components/ui/switch";
 import { getSpreadsheetId, setSpreadsheetId } from "@/services/sheets";
 import { db } from "@/lib/firebase";
-import { collection, getDocs, doc, updateDoc, deleteDoc, query, orderBy } from "firebase/firestore";
+import { collection, getDocs, doc, updateDoc, deleteDoc, query, orderBy, writeBatch } from "firebase/firestore";
 import { useAuth } from "@/contexts/AuthContext";
 
 import { Badge } from "@/components/ui/badge";
@@ -262,6 +262,7 @@ export function Settings() {
           <TabsTrigger value="whatsapp">WhatsApp Cloud API</TabsTrigger>
           <TabsTrigger value="doctors">Nefrólogos y Personal</TabsTrigger>
           <TabsTrigger value="users">Gestión de Usuarios</TabsTrigger>
+          <TabsTrigger value="system">Sistema</TabsTrigger>
         </TabsList>
         
         <TabsContent value="notifications" className="space-y-4">
@@ -685,6 +686,93 @@ export function Settings() {
                   </TableBody>
                 </Table>
               </div>
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="system" className="space-y-4">
+          <Card>
+            <CardHeader className="bg-rose-50 border-b border-rose-100 rounded-t-xl">
+              <CardTitle className="text-rose-700 flex items-center gap-2">
+                <ShieldCheck className="h-5 w-5" />
+                Puesta en Producción
+              </CardTitle>
+              <CardDescription className="text-rose-600/80">
+                Esta acción eliminará todos los pacientes y citas existentes en la base de datos y creará 4 pacientes de ejemplo (uno por estado) con sus respectivas citas para iniciar operaciones en blanco. Esta acción es <strong>irreversible</strong>.
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="pt-6">
+              <Button 
+                variant="destructive" 
+                onClick={async () => {
+                  if (!window.confirm("¿ESTÁ COMPLETAMENTE SEGURO? Esta acción ELIMINARÁ todos los datos transaccionales de la base de datos y configurará ejemplos de producción. Escriba 'CONFIRMAR' para proceder.")) return;
+                  const input = window.prompt("Escriba CONFIRMAR para aplicar el restablecimiento a producción");
+                  if (input !== "CONFIRMAR") {
+                     alert("Operación cancelada.");
+                     return;
+                  }
+                  
+                  try {
+                    const batch = writeBatch(db);
+                    
+                    // 1. Delete all patients
+                    const patientsSnap = await getDocs(collection(db, "patients"));
+                    patientsSnap.forEach(snap => batch.delete(snap.ref));
+                    
+                    // 2. Delete all appointments
+                    const aptsSnap = await getDocs(collection(db, "appointments"));
+                    aptsSnap.forEach(snap => batch.delete(snap.ref));
+                    
+                    // 3. Create 4 Patients
+                    const p1Ref = doc(collection(db, "patients"));
+                    batch.set(p1Ref, { patientName: "Evaluación, Ejemplo", firstName: "Ejemplo", lastName: "Evaluación", mrn: "EVAL-001", patientId: "EVAL-001", transplantStatus: "Evaluación", dob: "1980-01-01", sex: "M", bloodType: "O+" });
+                    
+                    const p2Ref = doc(collection(db, "patients"));
+                    batch.set(p2Ref, { patientName: "Espera Activo, Ejemplo", firstName: "Ejemplo", lastName: "Espera Activo", mrn: "ACT-001", patientId: "ACT-001", transplantStatus: "ACTIVE", dob: "1985-05-15", sex: "F", bloodType: "A+" });
+                    
+                    const p3Ref = doc(collection(db, "patients"));
+                    batch.set(p3Ref, { patientName: "Espera Inactivo, Ejemplo", firstName: "Ejemplo", lastName: "Espera Inactivo", mrn: "INACT-001", patientId: "INACT-001", transplantStatus: "WAITLIST_INACTIVE", dob: "1970-10-20", sex: "M", bloodType: "B+" });
+                    
+                    const p4Ref = doc(collection(db, "patients"));
+                    batch.set(p4Ref, { patientName: "Trasplantado, Ejemplo", firstName: "Ejemplo", lastName: "Trasplantado", mrn: "TX-001", patientId: "TX-001", transplantStatus: "POST_TRANSPLANT", dob: "1990-12-30", sex: "F", bloodType: "O-", transplantDate: "2024-01-15" });
+                    
+                    // 4. Create Appointments
+                    const now = new Date();
+                    const pastDate = new Date(now.getTime() - 7 * 24 * 60 * 60 * 1000);
+                    const futureDate = new Date(now.getTime() + 7 * 24 * 60 * 60 * 1000);
+                    
+                    const pad = (num: number) => num.toString().padStart(2, '0');
+                    const pDateStr = `${pastDate.getFullYear()}-${pad(pastDate.getMonth() + 1)}-${pad(pastDate.getDate())}`;
+                    const fDateStr = `${futureDate.getFullYear()}-${pad(futureDate.getMonth() + 1)}-${pad(futureDate.getDate())}`;
+                    
+                    const appendApt = (patientId: string, pName: string, date: string, time: string, status: string) => {
+                      const aptRef = doc(collection(db, "appointments"));
+                      batch.set(aptRef, { patientId, patientName: pName, date, time, provider: "Dr. Peña", type: "FOLLOWUP", status });
+                    };
+                    
+                    appendApt(p1Ref.id, "Evaluación, Ejemplo", pDateStr, "09:00", "Attended");
+                    appendApt(p1Ref.id, "Evaluación, Ejemplo", fDateStr, "09:00", "Scheduled");
+                    
+                    appendApt(p2Ref.id, "Espera Activo, Ejemplo", pDateStr, "09:30", "Attended");
+                    appendApt(p2Ref.id, "Espera Activo, Ejemplo", fDateStr, "09:30", "Scheduled");
+                    
+                    appendApt(p3Ref.id, "Espera Inactivo, Ejemplo", pDateStr, "10:00", "Attended");
+                    appendApt(p3Ref.id, "Espera Inactivo, Ejemplo", fDateStr, "10:00", "Scheduled");
+                    
+                    appendApt(p4Ref.id, "Trasplantado, Ejemplo", pDateStr, "10:30", "Attended");
+                    appendApt(p4Ref.id, "Trasplantado, Ejemplo", fDateStr, "10:30", "Scheduled");
+
+                    await batch.commit();
+                    alert("Base de datos restablecida correctamente a Producción. Recargue la página para ver los cambios.");
+                    window.location.reload();
+                  } catch (e: any) {
+                    console.error("Error resetting to production:", e);
+                    alert("Error restableciendo datos: " + e.message);
+                  }
+                }}
+              >
+                <Trash2 className="h-4 w-4 mr-2" /> Ejecutar Reestablecimiento de Producción
+              </Button>
             </CardContent>
           </Card>
         </TabsContent>
