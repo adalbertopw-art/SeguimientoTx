@@ -68,8 +68,10 @@ export interface Patient {
   studyDate?: string;
   lastConsultDate?: string;
   lastConsultTime?: string;
+  lastConsultDoctor?: string;
   nextConsultDate?: string;
   nextConsultTime?: string;
+  nextConsultDoctor?: string;
   nextConsultId?: string | null;
   surgeryConsult?: string;
   revisionDate?: string;

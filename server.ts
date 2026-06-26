@@ -9,6 +9,89 @@ import admin from "firebase-admin";
 
 dotenv.config();
 
+// Robust retry & fallback utility for handling temporary 503 / High Demand / Rate Limit errors from Gemini API
+async function generateContentWithFallback(ai: any, params: { model?: string; contents: any; config?: any }, retries = 3, delay = 1000): Promise<any> {
+  const modelsToTry = [
+    params.model || "gemini-3.5-flash",
+    "gemini-3.1-flash-lite",
+    "gemini-flash-latest"
+  ];
+  
+  const uniqueModels = Array.from(new Set(modelsToTry));
+  let lastError: any = null;
+  
+  for (const modelName of uniqueModels) {
+    let currentRetries = retries;
+    let currentDelay = delay;
+    
+    while (currentRetries >= 0) {
+      try {
+        console.log(`[Gemini API] Attempting generateContent with model: ${modelName}`);
+        const response = await ai.models.generateContent({
+          ...params,
+          model: modelName
+        });
+        return response;
+      } catch (error: any) {
+        lastError = error;
+        const errorStr = String(error?.message || error?.statusText || error || "").toLowerCase();
+        const isTransient = error?.status === 503 || 
+                            error?.code === 503 || 
+                            error?.status === 429 ||
+                            error?.code === 429 ||
+                            errorStr.includes("503") ||
+                            errorStr.includes("429") ||
+                            errorStr.includes("high demand") ||
+                            errorStr.includes("unavailable") ||
+                            errorStr.includes("temporarily") ||
+                            errorStr.includes("spike") ||
+                            errorStr.includes("rate limit") ||
+                            errorStr.includes("resource exhausted");
+        
+        if (currentRetries > 0 && isTransient) {
+          console.warn(`[Gemini API] Transient error (503/429) on model ${modelName}. Retrying in ${currentDelay}ms... (${currentRetries} retries remaining). Error:`, error?.message || error);
+          await new Promise(resolve => setTimeout(resolve, currentDelay));
+          currentRetries--;
+          currentDelay *= 2;
+        } else {
+          console.warn(`[Gemini API] Model ${modelName} failed with non-transient error or exhausted retries. Trying next fallback. Error:`, error?.message || error);
+          break;
+        }
+      }
+    }
+  }
+  
+  throw lastError;
+}
+
+// Keep withRetry as a generic utility just in case
+async function withRetry<T>(fn: () => Promise<T>, retries = 3, delay = 1000): Promise<T> {
+  try {
+    return await fn();
+  } catch (error: any) {
+    const errorStr = String(error?.message || error?.statusText || error || "").toLowerCase();
+    const isTransient = error?.status === 503 || 
+                        error?.code === 503 || 
+                        error?.status === 429 ||
+                        error?.code === 429 ||
+                        errorStr.includes("503") ||
+                        errorStr.includes("429") ||
+                        errorStr.includes("high demand") ||
+                        errorStr.includes("unavailable") ||
+                        errorStr.includes("temporarily") ||
+                        errorStr.includes("spike") ||
+                        errorStr.includes("rate limit") ||
+                        errorStr.includes("resource exhausted");
+    
+    if (retries > 0 && isTransient) {
+      console.warn(`[Gemini API] Transient error (503/429). Retrying in ${delay}ms... (${retries} retries remaining). Error:`, error?.message || error);
+      await new Promise(resolve => setTimeout(resolve, delay));
+      return withRetry(fn, retries - 1, delay * 2);
+    }
+    throw error;
+  }
+}
+
 const PORT = 3000;
 
 // Load Firebase Config
@@ -103,26 +186,160 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json());
-  app.use(express.urlencoded({ extended: true }));
+  // Increase limit to 25mb to support large PDF/image uploads encoded as Base64 for AI OCR without triggering HTTP 413 (Payload Too Large)
+  app.use(express.json({ limit: "25mb" }));
+  app.use(express.urlencoded({ limit: "25mb", extended: true }));
 
   // API routes go here
+
+  app.get('/api/test-patients', async (req, res) => {
+    try {
+      const snap = await db.collection('patients').get();
+      const patients = snap.docs.map(d => {
+        const dd = d.data();
+        return {
+          id: d.id,
+          mrn: dd.mrn,
+          firstName: dd.firstName,
+          lastName: dd.lastName
+        };
+      });
+      res.json(patients);
+    } catch(e) {
+      res.status(500).json({error: e.message});
+    }
+  });
 
   // Helper for Firestore Queries
   async function findFirestorePatients(searchTerm: string) {
     const patientsRef = db.collection("patients");
     const snapshot = await patientsRef.get();
-    const results: any[] = [];
-    const q = searchTerm.toLowerCase();
     
-    snapshot.forEach(doc => {
-      const data = doc.data();
+    // Combine with mock patients for consistent searching
+    const allPatientsMap = new Map();
+    mockPatients.forEach(p => allPatientsMap.set(p.id, p));
+    snapshot.forEach(doc => allPatientsMap.set(doc.id, { id: doc.id, ...doc.data() }));
+
+    const results: any[] = [];
+    const q = searchTerm.toLowerCase().trim();
+    const qParts = q.split(/\s+/);
+    
+    Array.from(allPatientsMap.values()).forEach(data => {
       const fullName = `${data.firstName || ""} ${data.lastName || ""}`.toLowerCase();
-      if (fullName.includes(q) || (data.id || "").toLowerCase().includes(q) || (data.mrn || "").toLowerCase().includes(q)) {
-        results.push({ id: doc.id, ...data });
+      
+      // Match by exact ID or MRN
+      if ((data.id || "").toLowerCase().includes(q) || (data.mrn || "").toLowerCase().includes(q) || (data.patientId || "").toLowerCase().includes(q)) {
+        results.push(data);
+        return;
+      }
+
+      // Match by name parts (all parts must be present)
+      const allPartsMatch = qParts.every(part => fullName.includes(part));
+      if (allPartsMatch) {
+        results.push(data);
       }
     });
     return results;
+  }
+
+  async function findFirestorePatientsByCondition(statusParam: string, monthsWithoutAppointment?: number) {
+    const patientsRef = db.collection("patients");
+    const snapshot = await patientsRef.get();
+    
+    const allPatientsMap = new Map();
+    mockPatients.forEach(p => allPatientsMap.set(p.id, p));
+    snapshot.forEach(doc => allPatientsMap.set(doc.id, { id: doc.id, ...doc.data() }));
+
+    let results: any[] = [];
+    
+    // Mapeo de términos de interfaz y lenguaje natural a ENUMs de base de datos
+    let mappedStatus = statusParam;
+    const lowerStatus = statusParam.toLowerCase();
+    
+    if (lowerStatus.includes("lista de espera activa") || lowerStatus.includes("en lista") || lowerStatus.includes("active_waitlist") || lowerStatus.includes("activo")) {
+      mappedStatus = "ACTIVE_WAITLIST";
+    } else if (lowerStatus.includes("inactividad temporal") || lowerStatus.includes("inactivo") || lowerStatus.includes("temporarily_inactive_waitlist")) {
+      mappedStatus = "TEMPORARILY_INACTIVE_WAITLIST";
+    } else if (lowerStatus.includes("evaluación pre-trasplante") || lowerStatus.includes("pre trasplante") || lowerStatus.includes("pre-trasplante") || lowerStatus.includes("pre_transplant_evaluation")) {
+      mappedStatus = "PRE_TRANSPLANT_EVALUATION";
+    } else if (lowerStatus.includes("post-trasplante") || lowerStatus.includes("postrasplante") || lowerStatus.includes("post_transplant") || lowerStatus.includes("trasplantados")) {
+      // Para trasplantados puede ser EARLY o CHRONIC, buscamos substring
+      mappedStatus = "POST_TRANSPLANT";
+    }
+    
+    Array.from(allPatientsMap.values()).forEach(data => {
+      let pStatus = data.transplantStatus || data.status || "";
+      if (pStatus === "Activo") pStatus = "ACTIVE_WAITLIST";
+      if (pStatus === "Evaluación") pStatus = "PRE_TRANSPLANT_EVALUATION";
+      if (pStatus === "Trasplantado") pStatus = "POST_TRANSPLANT_CHRONIC";
+
+      if (!statusParam || pStatus === mappedStatus || pStatus.includes(mappedStatus)) {
+        results.push(data);
+      }
+    });
+
+    if (monthsWithoutAppointment) {
+      const cutoffDate = new Date();
+      cutoffDate.setMonth(cutoffDate.getMonth() - monthsWithoutAppointment);
+      
+      const aptsRef = db.collection("appointments");
+      const aptsSnap = await aptsRef.get();
+      const recentAptPatientIds = new Set();
+      
+      aptsSnap.forEach(doc => {
+        const apt = doc.data();
+        if (apt.status !== "Canceled" && apt.status !== "Cancelled") {
+          const aptDate = new Date(apt.date);
+          if (aptDate >= cutoffDate) {
+            recentAptPatientIds.add(apt.patientId);
+          }
+        }
+      });
+      
+      results = results.filter(p => !recentAptPatientIds.has(p.id));
+    }
+    
+    return results.map(p => ({
+      id: p.id,
+      firstName: p.firstName,
+      lastName: p.lastName,
+      transplantStatus: p.transplantStatus,
+      phone: p.phone,
+      mrn: p.mrn
+    }));
+  }
+
+  async function getLiveSettings() {
+    let settingsData = { ...mockSettings };
+    try {
+      const docSnap = await db.collection("settings").doc("global").get();
+      if (docSnap.exists) {
+        settingsData = { ...settingsData, ...docSnap.data() };
+      }
+      
+      const doctorsSnap = await db.collection("doctors").get();
+      if (doctorsSnap && !doctorsSnap.empty) {
+        const dbDoctors = doctorsSnap.docs.map((d: any) => d.data().name).filter(Boolean);
+        let currentNephs = settingsData.nephrologists || [];
+        let currentSchedules = settingsData.doctorSchedules || {};
+        
+        for (const dName of dbDoctors) {
+          if (!currentNephs.includes(dName)) {
+            currentNephs.push(dName);
+          }
+          if (!currentSchedules[dName]) {
+            currentSchedules[dName] = { days: [1, 2, 3, 4], startTime: "08:00", endTime: "12:30", interval: 30 };
+          }
+        }
+        settingsData.nephrologists = currentNephs;
+        settingsData.doctorSchedules = currentSchedules;
+      }
+      
+      return settingsData;
+    } catch (e) {
+      console.error("Error retrieving settings from Firestore:", e);
+    }
+    return settingsData;
   }
 
   const SETTINGS_FILE_PATH = path.join(process.cwd(), "settings.json");
@@ -190,11 +407,60 @@ async function startServer() {
   app.get("/api/settings", async (req, res) => {
     try {
       const docSnap = await db.collection("settings").doc("global").get();
+      let merged = { ...mockSettings };
+      
       if (docSnap.exists) {
-        res.json(docSnap.data());
-      } else {
-        res.json(mockSettings);
+        const data = docSnap.data();
+        merged = {
+          ...mockSettings,
+          ...data,
+          reminders: {
+            ...mockSettings.reminders,
+            ...(data.reminders || {}),
+            whatsapp: {
+              ...(mockSettings.reminders?.whatsapp || {}),
+              ...(data.reminders?.whatsapp || {})
+            }
+          }
+        };
       }
+      
+      // Also query the 'doctors' collection to ensure any permanently saved doctors are included
+      try {
+        const doctorsSnap = await db.collection("doctors").get();
+        if (doctorsSnap && !doctorsSnap.empty) {
+          const dbDoctors = doctorsSnap.docs.map((d: any) => d.data().name).filter(Boolean);
+          
+          let currentNephs = merged.nephrologists || [];
+          let currentSchedules = merged.doctorSchedules || {};
+          let modified = false;
+          
+          for (const dName of dbDoctors) {
+            if (!currentNephs.includes(dName)) {
+              currentNephs.push(dName);
+              modified = true;
+            }
+            if (!currentSchedules[dName]) {
+              currentSchedules[dName] = {
+                days: [1, 2, 3, 4],
+                startTime: "08:00",
+                endTime: "12:30",
+                interval: 30
+              };
+              modified = true;
+            }
+          }
+          
+          if (modified) {
+            merged.nephrologists = currentNephs;
+            merged.doctorSchedules = currentSchedules;
+          }
+        }
+      } catch (docErr) {
+        console.warn("[Settings] Could not fetch doctors collection:", docErr);
+      }
+      
+      res.json(merged);
     } catch (error) {
       console.error("Settings fetch error:", error);
       res.json(mockSettings);
@@ -203,8 +469,68 @@ async function startServer() {
 
   app.post("/api/settings", async (req, res) => {
     try {
+      // Automatically initialize default schedules for new doctors if they don't have one
+      if (req.body && Array.isArray(req.body.nephrologists)) {
+        const bodySchedules = req.body.doctorSchedules || {};
+        let schedulesUpdated = false;
+        
+        for (const name of req.body.nephrologists) {
+          if (name && name.trim() && !bodySchedules[name.trim()]) {
+            bodySchedules[name.trim()] = {
+              days: [1, 2, 3, 4], // Lunes a Jueves
+              startTime: "08:00",
+              endTime: "12:30",
+              interval: 30
+            };
+            schedulesUpdated = true;
+          }
+        }
+        
+        if (schedulesUpdated) {
+          req.body.doctorSchedules = bodySchedules;
+        }
+      }
+
       await db.collection("settings").doc("global").set(req.body, { merge: true });
       mockSettings = req.body;
+
+      // Persist to local settings.json file to prevent defaults from reverting on server resets
+      try {
+        fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(req.body, null, 2), "utf-8");
+        console.log("[Settings] Local settings.json synchronized successfully.");
+      } catch (fse) {
+        console.error("Error writing settings.json file during save:", fse);
+      }
+
+      // Persist each doctor in dedicated "doctors" and "medicos" collections in Firestore for robust structured querying
+      if (req.body && Array.isArray(req.body.nephrologists)) {
+        for (const name of req.body.nephrologists) {
+          if (name && name.trim()) {
+            const docId = name.trim().toLowerCase().replace(/[^a-z0-9]/g, "_");
+            
+            // Write structured doctor records to the Firestore "doctors" collection
+            await db.collection("doctors").doc(docId).set({
+              id: docId,
+              name: name.trim(),
+              role: "DOCTOR",
+              status: "active",
+              createdAt: new Date().toISOString()
+            }, { merge: true });
+
+            // Write structured doctor records to the Firestore "medicos" collection for maximum compatibility
+            await db.collection("medicos").doc(docId).set({
+              id: docId,
+              name: name.trim(),
+              role: "DOCTOR",
+              status: "active",
+              createdAt: new Date().toISOString()
+            }, { merge: true });
+
+            console.log(`[Firebase] Successfully verified and persisted doctor document: "${name.trim()}"`);
+          }
+        }
+      }
+
       res.json({ success: true });
     } catch (error) {
       console.error("Settings save error:", error);
@@ -219,20 +545,32 @@ async function startServer() {
 
   // Appointment Management APIs
   let mockAppointments: any[] = [
-    { id: "A1", patientId: "1010101010", patientName: "Garcia, Juan", provider: "Dr. Peña", date: "2026-05-20", time: "09:00 AM", type: "Post-TX Follow-up", status: "Scheduled", modality: "In-Person", remindersSent: 1 },
-    { id: "A2", patientId: "2020202020", patientName: "Rodriguez, Maria", provider: "Dra. Parra", date: "2026-05-25", time: "10:30 AM", type: "EVAL", status: "Confirmed", modality: "In-Person", remindersSent: 2 },
-    { id: "A3", patientId: "3030303030", patientName: "Cubillos, Yulieth", provider: "Dr. Gelvez", date: "2026-05-28", time: "11:00 AM", type: "FOLLOWUP", status: "Unconfirmed", modality: "In-Person", remindersSent: 0 }
+    // Juan Garcia (Trasplantado)
+    { id: "A1_past", patientId: "1010101010", patientName: "Garcia, Juan", provider: "Dr. Peña", date: "2026-05-20", time: "09:00 AM", type: "Post-TX Follow-up", status: "Confirmed", modality: "In-Person", remindersSent: 1 },
+    { id: "A1_next", patientId: "1010101010", patientName: "Garcia, Juan", provider: "Dr. Peña", date: "2026-06-03", time: "09:00 AM", type: "Post-TX Follow-up", status: "Scheduled", modality: "In-Person", remindersSent: 0 },
+
+    // Maria Rodriguez (En lista de espera activo)
+    { id: "A2_past", patientId: "2020202020", patientName: "Rodriguez, Maria", provider: "Dra. Parra", date: "2026-05-21", time: "10:30 AM", type: "EVAL", status: "Confirmed", modality: "In-Person", remindersSent: 2 },
+    { id: "A2_next", patientId: "2020202020", patientName: "Rodriguez, Maria", provider: "Dra. Parra", date: "2026-06-04", time: "10:30 AM", type: "EVAL", status: "Scheduled", modality: "In-Person", remindersSent: 0 },
+
+    // Yulieth Cubillos (En lista de espera inactivo)
+    { id: "A3_past", patientId: "3030303030", patientName: "Cubillos, Yulieth", provider: "Dr. Gelvez", date: "2026-05-22", time: "11:00 AM", type: "FOLLOWUP", status: "Confirmed", modality: "In-Person", remindersSent: 0 },
+    { id: "A3_next", patientId: "3030303030", patientName: "Cubillos, Yulieth", provider: "Dr. Gelvez", date: "2026-06-05", time: "11:00 AM", type: "FOLLOWUP", status: "Scheduled", modality: "In-Person", remindersSent: 0 },
+
+    // Carlos Mario Restrepo (En evaluación)
+    { id: "A4_past", patientId: "4040404040", patientName: "Restrepo, Carlos Mario", provider: "Dr. Peña", date: "2026-05-19", time: "02:00 PM", type: "EVAL", status: "Confirmed", modality: "In-Person", remindersSent: 1 },
+    { id: "A4_next", patientId: "4040404040", patientName: "Restrepo, Carlos Mario", provider: "Dr. Peña", date: "2026-06-02", time: "02:00 PM", type: "EVAL", status: "Scheduled", modality: "In-Person", remindersSent: 0 }
   ];
   let mockPatients: any[] = [
     { id: "1010101010", mrn: "1010101010", firstName: "Juan", lastName: "Garcia", bloodType: "O+", transplantStatus: "POST_TRANSPLANT_CHRONIC", entryDate: "2022-03-15", transplantDate: "2024-05-15", dialysisStatus: false, activeFollowupStatus: true, phone: "555-0101", age: 46, sex: "M", insurer: "EPS Sura", regimen: "Contributivo" },
     { id: "2020202020", mrn: "2020202020", firstName: "Maria", lastName: "Rodriguez", bloodType: "A-", transplantStatus: "ACTIVE_WAITLIST", entryDate: "2025-02-15", cpra: 15, readinessScore: 92, waitTimeDays: 450, dialysisStatus: true, dialysisModality: "Hemodialysis", activeFollowupStatus: true, phone: "555-0102", age: 37, sex: "F", insurer: "EPS Sura", regimen: "Contributivo" },
-    { id: "3030303030", mrn: "3030303030", firstName: "Yulieth", lastName: "Cubillos", bloodType: "O+", transplantStatus: "ACTIVE_WAITLIST", entryDate: "2025-02-25", cpra: 53, readinessScore: 85, waitTimeDays: 84, dialysisStatus: true, dialysisModality: "Hemodialysis", activeFollowupStatus: true, phone: "3103393225", age: 32, sex: "F", insurer: "Coosalud", regimen: "Subsidiado" },
+    { id: "3030303030", mrn: "3030303030", firstName: "Yulieth", lastName: "Cubillos", bloodType: "O+", transplantStatus: "TEMPORARILY_INACTIVE_WAITLIST", entryDate: "2025-02-25", cpra: 53, readinessScore: 85, waitTimeDays: 84, dialysisStatus: true, dialysisModality: "Hemodialysis", activeFollowupStatus: false, phone: "3103393225", age: 32, sex: "F", insurer: "Coosalud", regimen: "Subsidiado" },
     { id: "4040404040", mrn: "4040404040", firstName: "Carlos Mario", lastName: "Restrepo", bloodType: "A+", transplantStatus: "PRE_TRANSPLANT_EVALUATION", entryDate: "2026-01-15", dialysisStatus: true, dialysisModality: "Hemodialysis", activeFollowupStatus: true, phone: "3004455667", age: 50, sex: "M", insurer: "EPS Sura", regimen: "Contributivo" }
   ];
   let mockWaitlist: any[] = [
     { id: "W0", patientId: "1010101010", patientName: "Garcia, Juan", status: "Trasplantado", bloodType: "O+", cpra: 0, waitTimeDays: 730, insurer: "EPS Sura", regional: "Antioquia", entryDate: "2022-03-15", transplantDate: "2024-05-15" },
     { id: "W1", patientId: "2020202020", patientName: "Rodriguez, Maria", status: "Activo", bloodType: "A-", cpra: 15, waitTimeDays: 450, insurer: "EPS Sura", regional: "Antioquia", entryDate: "2025-02-15" },
-    { id: "W2", patientId: "3030303030", patientName: "Cubillos, Yulieth", status: "Activo", bloodType: "O+", cpra: 53, waitTimeDays: 84, insurer: "Coosalud", regional: "Santander", entryDate: "2025-02-25" },
+    { id: "W2", patientId: "3030303030", patientName: "Cubillos, Yulieth", status: "Inactivo de forma temporal", bloodType: "O+", cpra: 53, waitTimeDays: 84, insurer: "Coosalud", regional: "Santander", entryDate: "2025-02-25" },
     { id: "W3", patientId: "4040404040", patientName: "Restrepo, Carlos Mario", status: "Evaluación", bloodType: "A+", waitTimeDays: 124, insurer: "EPS Sura", regional: "Antioquia", entryDate: "2026-01-15" }
   ];
   let mockClinicalEvents: any[] = [
@@ -981,16 +1319,20 @@ async function startServer() {
     // Extraction of dates from correlated appointments
     let lastConsultDate = profile.clinical?.lastConsultDate || p.lastConsultDate || "";
     let lastConsultTime = "";
+    let lastConsultDoctor = profile.clinical?.lastConsultDoctor || p.lastConsultDoctor || "";
     if (pastAppts.length > 0) {
       lastConsultDate = pastAppts[pastAppts.length - 1].date;
       lastConsultTime = pastAppts[pastAppts.length - 1].time;
+      lastConsultDoctor = pastAppts[pastAppts.length - 1].provider || "";
     }
     
     let nextConsultDate = profile.clinical?.nextConsultDate || p.nextConsultDate || "";
     let nextConsultTime = "";
+    let nextConsultDoctor = profile.clinical?.nextConsultDoctor || p.nextConsultDoctor || "";
     if (futureAppts.length > 0) {
       nextConsultDate = futureAppts[0].date;
       nextConsultTime = futureAppts[0].time;
+      nextConsultDoctor = futureAppts[0].provider || "";
     }
 
     let surgeryConsult = profile.clinical?.surgeryConsult || p.surgeryConsult || "";
@@ -1218,8 +1560,10 @@ async function startServer() {
       studyDate,
       lastConsultDate,
       lastConsultTime,
+      lastConsultDoctor,
       nextConsultDate,
       nextConsultTime,
+      nextConsultDoctor,
       surgeryConsult,
       serumLeftDate,
       revisionDate,
@@ -1289,6 +1633,62 @@ async function startServer() {
     });
   });
 
+  // Helper function to auto-register any newly generated/mentioned nephrologist
+  async function ensureProviderExists(providerName: string) {
+    if (!providerName || !providerName.trim() || providerName === "Unassigned") return;
+    try {
+      if (!db.collection) return; // DB not initialized
+      const name = providerName.trim();
+      const settingsDocRef = db.collection("settings").doc("global");
+      const settingsDoc = await settingsDocRef.get();
+      let currentSettings: any = settingsDoc.exists ? settingsDoc.data() : mockSettings;
+      
+      let nephrologists = currentSettings.nephrologists || [];
+      if (!nephrologists.includes(name)) {
+        nephrologists.push(name);
+        
+        let doctorSchedules = currentSettings.doctorSchedules || {};
+        if (!doctorSchedules[name]) {
+          doctorSchedules[name] = {
+            days: [1, 2, 3, 4],
+            startTime: "08:00",
+            endTime: "12:30",
+            interval: 30
+          };
+        }
+        
+        await settingsDocRef.set({ nephrologists, doctorSchedules }, { merge: true });
+        
+        const docId = name.toLowerCase().replace(/[^a-z0-9]/g, "_");
+        await db.collection("doctors").doc(docId).set({
+          id: docId,
+          name: name,
+          role: "DOCTOR",
+          status: "active",
+          createdAt: new Date().toISOString()
+        }, { merge: true });
+
+        await db.collection("medicos").doc(docId).set({
+          id: docId,
+          name: name,
+          role: "DOCTOR",
+          status: "active",
+          createdAt: new Date().toISOString()
+        }, { merge: true });
+        
+        console.log(`[Providers] Auto-registered new nephrologist: ${name}`);
+        
+        mockSettings.nephrologists = nephrologists;
+        mockSettings.doctorSchedules = doctorSchedules;
+        try {
+          fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(mockSettings, null, 2), "utf-8");
+        } catch (e) {}
+      }
+    } catch (err) {
+      console.warn("[Providers] Could not auto-register provider:", err);
+    }
+  }
+
   app.post("/api/appointments", async (req, res) => {
     const data = req.body;
     const patientMatch = mockPatients.find(p => p.id === data.patientId || p.patientId === data.patientId || p.mrn === data.patientId);
@@ -1312,6 +1712,7 @@ async function startServer() {
     if (db.collection) {
       try {
         await db.collection("appointments").doc(newApt.id).set(newApt);
+        await ensureProviderExists(newApt.provider);
       } catch (err) {
         console.warn("Could not save appointment to Firestore:", err);
       }
@@ -1342,6 +1743,9 @@ async function startServer() {
       if (db.collection) {
         try {
           await db.collection("appointments").doc(id).set(updatedApt, { merge: true });
+          if (updatedApt.provider) {
+            await ensureProviderExists(updatedApt.provider);
+          }
         } catch (err) {
           console.warn("Could not update appointment in Firestore:", err);
         }
@@ -1407,8 +1811,9 @@ async function startServer() {
   });
 
   // Helper for Doctor Slot Generation
-  function getSlotsForDoctor(provider: string, dateStr: string) {
-    let sched = (mockSettings as any).doctorSchedules?.[provider];
+  function getSlotsForDoctor(provider: string, dateStr: string, activeSettings?: any) {
+    const settingsSource = activeSettings || mockSettings;
+    let sched = (settingsSource as any).doctorSchedules?.[provider];
     if (!sched) {
       if (provider === "Dr. Peña" || provider === "Dra. Parra") {
         sched = { days: [1, 2, 3, 4], startTime: "08:00", endTime: "12:30", interval: 30 };
@@ -1455,12 +1860,13 @@ async function startServer() {
     return slots.filter(slot => !occupiedSlots.includes(slot));
   }
 
-  app.get("/api/appointments/slots", (req, res) => {
+  app.get("/api/appointments/slots", async (req, res) => {
     const { provider, date } = req.query;
     if (!provider || !date) {
       return res.status(400).json({ error: "Provider and date are required query parameters" });
     }
-    const slots = getSlotsForDoctor(provider.toString(), date.toString());
+    const liveSettings = await getLiveSettings();
+    const slots = getSlotsForDoctor(provider.toString(), date.toString(), liveSettings);
     res.json({ slots });
   });
 
@@ -1510,6 +1916,18 @@ async function startServer() {
             }
           },
           {
+            name: "findPatientsByCondition",
+            description: "Finds multiple patients based on their status (e.g. ACTIVE_WAITLIST, PRE_TRANSPLANT_EVALUATION, POST_TRANSPLANT_CHRONIC) and optionally filtering out those who had appointments recently.",
+            parameters: {
+              type: Type.OBJECT,
+              properties: {
+                status: { type: Type.STRING, description: "The status to filter by, e.g. ACTIVE_WAITLIST, PRE_TRANSPLANT_EVALUATION, POST_TRANSPLANT_CHRONIC" },
+                monthsWithoutAppointment: { type: Type.NUMBER, description: "Number of months without any appointment, e.g. 6 to find patients not seen in the last 6 months" }
+              },
+              required: ["status"]
+            }
+          },
+          {
             name: "getDoctorSchedules",
             description: "Gets standard shifts/hours and available days of week config for all physicians.",
             parameters: {
@@ -1547,11 +1965,11 @@ async function startServer() {
         ]
       }];
 
-      let response = await ai.models.generateContent({
-        model: "gemini-3.5-flash",
+      let response = await generateContentWithFallback(ai, {
+        model: "gemini-1.5-flash-8b",
         contents,
         config: {
-          systemInstruction: "Eres un Asistente Conversacional Inteligente para la asignación de citas médicas de trasplante renal. Tu usuario es la Enfermera de Postrasplante. Responde de manera concisa y clara en español. Tu objetivo es agendar las citas ayudándole a buscar pacientes, consultar agendas, proponer horas disponibles reales para cada doctor y registrar la cita. Cuando llames a findPatient y devuelvas resultados, facilítale los IDs de los pacientes para continuar el proceso. Si se registra la cita de manera exitosa, resume los detalles de la confirmación (Nombre del paciente, médico, fecha, hora).",
+          systemInstruction: "Eres un Asistente Conversacional Inteligente para citas de trasplante. Puedes agendar citas, consultar agendas y buscar pacientes. Usa findPatientsByCondition para encontrar pacientes según su etiqueta (Ej. 'Lista de Espera Activa', 'Evaluación Pre-Trasplante', 'Inactividad Temporal (Lista)', 'Post-Trasplante Crónico', o 'Trasplantados') y buscar quienes no han tenido cita en X meses. Al responder resultados, incluye sus IDs y etiqueta/estado usando las palabras exactas de la interfaz. OBLIGATORIO: Cuando el usuario te pida agendar o registrar una cita, DEBES llamar a la herramienta scheduleAppointment con los datos solicitados (patientId, date, time, type, provider). Si se registra la cita con éxito, resume los detalles.",
           tools,
         }
       });
@@ -1560,6 +1978,7 @@ async function startServer() {
       while (response.functionCalls && response.functionCalls.length > 0 && attempts < 5) {
         attempts++;
         const functionCalls = response.functionCalls;
+        console.log("[ChatBot] LLM requested function calls:", functionCalls.map((fc: any) => fc.name));
         
         // Pass the complete content object returned from the candidate, which preserves the thoughts and thought signatures
         if (response.candidates?.[0]?.content) {
@@ -1583,6 +2002,12 @@ async function startServer() {
             const results = await findFirestorePatients(queryPart);
             functionResult = { results };
 
+          } else if (fc.name === "findPatientsByCondition") {
+            const status = (fc.args.status || "").toString();
+            const months = fc.args.monthsWithoutAppointment ? Number(fc.args.monthsWithoutAppointment) : undefined;
+            const results = await findFirestorePatientsByCondition(status, months);
+            functionResult = { results };
+
           } else if (fc.name === "getDoctorSchedules") {
             const settingsDoc = await db.collection("settings").doc("global").get();
             const currentSettings = settingsDoc.exists ? settingsDoc.data() : mockSettings;
@@ -1591,18 +2016,33 @@ async function startServer() {
           } else if (fc.name === "getAvailableSlots") {
             const provider = fc.args.provider;
             const date = fc.args.date;
-            const slots = getSlotsForDoctor(provider.toString(), date.toString());
+            const liveSettings = await getLiveSettings();
+            const slots = getSlotsForDoctor(provider.toString(), date.toString(), liveSettings);
             functionResult = { date, provider, availableSlots: slots };
 
           } else if (fc.name === "scheduleAppointment") {
             const { patientId, date, time, type, provider } = fc.args;
+            console.log("[ChatBot] Scheduling appointment with args:", fc.args);
             
-            const patientDoc = await db.collection("patients").doc(patientId.toString()).get();
-            const patientData = patientDoc.exists ? patientDoc.data() : null;
-            const patientName = patientData ? `${patientData.lastName}, ${patientData.firstName}` : "Paciente Desconocido";
+            // Try to find the actual patient doc ID if they passed an MRN or Document ID
+            const searchResults = await findFirestorePatients(patientId.toString());
+            let actualDocId = patientId.toString();
+            let patientName = "Paciente Desconocido";
+            
+            if (searchResults && searchResults.length > 0) {
+              actualDocId = searchResults[0].id;
+              patientName = `${searchResults[0].lastName || ''}, ${searchResults[0].firstName || ''}`.trim();
+            } else {
+              // Fallback to direct lookup
+              const patientDoc = await db.collection("patients").doc(patientId.toString()).get();
+              if (patientDoc.exists) {
+                const pd = patientDoc.data();
+                patientName = pd ? `${pd.lastName || ''}, ${pd.firstName || ''}`.trim() : "Paciente Desconocido";
+              }
+            }
 
             const aptData = {
-              patientId: patientId.toString(),
+              patientId: actualDocId,
               patientName: patientName,
               date: date.toString(),
               time: time.toString(),
@@ -1615,6 +2055,7 @@ async function startServer() {
             };
 
             await db.collection("appointments").add(aptData);
+            await ensureProviderExists(aptData.provider);
             
             functionResult = { 
               status: "success", 
@@ -1634,11 +2075,11 @@ async function startServer() {
 
         contents.push({ role: "user", parts: toolResponseParts });
 
-        response = await ai.models.generateContent({
-          model: "gemini-3.5-flash",
+        response = await generateContentWithFallback(ai, {
+          model: "gemini-1.5-flash-8b",
           contents,
           config: {
-            systemInstruction: "Eres un Asistente Conversacional Inteligente para la asignación de citas médicas de trasplante renal. Tu usuario es la Enfermera de Postrasplante. Responde de manera concisa y clara en español. Tu objetivo es agendar las citas ayudándole a buscar pacientes, consultar agendas, proponer horas disponibles reales para cada doctor y registrar la cita. Cuando llames a findPatient y devuelvas resultados, facilítale los IDs de los pacientes para continuar el proceso. Si se registra la cita de manera exitosa, resume los detalles de la confirmación (Nombre del paciente, médico, fecha, hora).",
+            systemInstruction: "Eres un Asistente Conversacional Inteligente para citas de trasplante. Puedes agendar citas, consultar agendas y buscar pacientes. Usa findPatientsByCondition para encontrar pacientes según su etiqueta (Ej. 'Lista de Espera Activa', 'Evaluación Pre-Trasplante', 'Inactividad Temporal (Lista)', 'Post-Trasplante Crónico', o 'Trasplantados') y buscar quienes no han tenido cita en X meses. Al responder resultados, incluye sus IDs y etiqueta/estado usando las palabras exactas de la interfaz. OBLIGATORIO: Cuando el usuario te pida agendar o registrar una cita, DEBES llamar a la herramienta scheduleAppointment con los datos solicitados (patientId, date, time, type, provider). Si se registra la cita con éxito, resume los detalles.",
             tools,
           }
         });
@@ -1659,8 +2100,66 @@ async function startServer() {
       aptSnap.forEach((doc: any) => firestoreApts.push({ id: doc.id, ...doc.data() }));
       const allAppointments = [...mockAppointments, ...firestoreApts];
 
-      const listWithAlerts = await Promise.all(mockWaitlist.map(async (cand) => {
-        const patient = mockPatients.find(p => p.id === cand.patientId || p.patientId === cand.patientId);
+      // Fetch all patients from Firestore to merge with mocks
+      const snapshot = await db.collection("patients").get();
+      const firestorePatients: any[] = [];
+      snapshot.forEach((doc: any) => {
+        firestorePatients.push({ id: doc.id, ...doc.data() });
+      });
+
+      // Merge mock and Firestore
+      const patientsMap = new Map();
+      mockPatients.forEach(p => patientsMap.set(p.id, p));
+      firestorePatients.forEach(p => patientsMap.set(p.id, { ...patientsMap.get(p.id), ...p }));
+      const allPatients = Array.from(patientsMap.values());
+
+      // Dynamically reconstruct waitlist from mockWaitlist & active waitlist/evaluation patients in DB
+      const dynamicWaitlist = [...mockWaitlist];
+      const waitlistPhases = ["PRE_TRANSPLANT_EVALUATION", "ACTIVE_WAITLIST", "TEMPORARILY_INACTIVE_WAITLIST", "RETRANSPLANT_EVALUATION", "WAITLIST_ACTIVE", "INACTIVE_WAITLIST", "WAITLIST_INACTIVE"];
+
+      allPatients.forEach(p => {
+        const foundCand = dynamicWaitlist.find(cand => cand.patientId === p.id || cand.patientId === p.patientId);
+        
+        let waitlistStatusLabel = "Evaluación";
+        if (p.transplantStatus === "ACTIVE_WAITLIST" || p.transplantStatus === "WAITLIST_ACTIVE") {
+          waitlistStatusLabel = "Activo";
+        } else if (p.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || p.transplantStatus === "INACTIVE_WAITLIST" || p.transplantStatus === "WAITLIST_INACTIVE") {
+          waitlistStatusLabel = "Inactivo";
+        } else if (p.transplantStatus === "PRE_TRANSPLANT_EVALUATION" || p.transplantStatus === "RETRANSPLANT_EVALUATION") {
+          waitlistStatusLabel = "Evaluación";
+        } else if (p.transplantStatus?.startsWith("POST_TRANSPLANT") || p.transplantStatus === "Trasplantado") {
+          waitlistStatusLabel = "Trasplantado";
+        }
+
+        if (foundCand) {
+          // Keep existing candidate fields completely in sync with actual patient record status and demographics
+          foundCand.status = waitlistStatusLabel;
+          if (p.patientName) foundCand.patientName = p.patientName;
+          if (p.bloodType) foundCand.bloodType = p.bloodType;
+          if (p.cpra !== undefined) foundCand.cpra = p.cpra;
+          if (p.entryDate) foundCand.entryDate = p.entryDate;
+          if (p.insurer) foundCand.insurer = p.insurer;
+          if (p.regional) foundCand.regional = p.regional;
+        } else {
+          if (waitlistPhases.includes(p.transplantStatus || p.status || "")) {
+            dynamicWaitlist.push({
+              id: `W-${p.id}`,
+              patientId: p.id,
+              patientName: p.patientName || `${p.lastName || ""}, ${p.firstName || ""}`.trim(),
+              status: waitlistStatusLabel,
+              bloodType: p.bloodType || "O+",
+              cpra: p.cpra || 0,
+              waitTimeDays: p.waitTimeDays || Math.max(0, Math.floor((Date.now() - new Date(p.entryDate || p.createdAt || Date.now()).getTime()) / (1000 * 60 * 60 * 24))),
+              insurer: p.insurer || "EPS Sura",
+              regional: p.regional || "Antioquia",
+              entryDate: p.entryDate || p.createdAt?.split("T")[0] || new Date().toISOString().split("T")[0]
+            });
+          }
+        }
+      });
+
+      const listWithAlerts = await Promise.all(dynamicWaitlist.map(async (cand) => {
+        const patient = allPatients.find(p => p.id === cand.patientId || p.patientId === cand.patientId);
         const alerts = [];
         const now = new Date();
   
@@ -1723,8 +2222,65 @@ async function startServer() {
 
   app.get("/api/waitlist/analytics", async (req, res) => {
     try {
-      const candidates = await Promise.all(mockWaitlist.map(async (cand) => {
-        const patient = mockPatients.find(p => p.id === cand.patientId || p.patientId === cand.patientId);
+      // Fetch all patients from Firestore to merge with mocks
+      const snapshot = await db.collection("patients").get();
+      const firestorePatients: any[] = [];
+      snapshot.forEach((doc: any) => {
+        firestorePatients.push({ id: doc.id, ...doc.data() });
+      });
+
+      // Merge mock and Firestore
+      const patientsMap = new Map();
+      mockPatients.forEach(p => patientsMap.set(p.id, p));
+      firestorePatients.forEach(p => patientsMap.set(p.id, { ...patientsMap.get(p.id), ...p }));
+      const allPatients = Array.from(patientsMap.values());
+
+      // Dynamically reconstruct waitlist from mockWaitlist & active waitlist/evaluation patients in DB
+      const dynamicWaitlist = [...mockWaitlist];
+      const waitlistPhases = ["PRE_TRANSPLANT_EVALUATION", "ACTIVE_WAITLIST", "TEMPORARILY_INACTIVE_WAITLIST", "RETRANSPLANT_EVALUATION", "WAITLIST_ACTIVE", "INACTIVE_WAITLIST", "WAITLIST_INACTIVE"];
+
+      allPatients.forEach(p => {
+        const foundCand = dynamicWaitlist.find(cand => cand.patientId === p.id || cand.patientId === p.patientId);
+        
+        let waitlistStatusLabel = "Evaluación";
+        if (p.transplantStatus === "ACTIVE_WAITLIST" || p.transplantStatus === "WAITLIST_ACTIVE") {
+          waitlistStatusLabel = "Activo";
+        } else if (p.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || p.transplantStatus === "INACTIVE_WAITLIST" || p.transplantStatus === "WAITLIST_INACTIVE") {
+          waitlistStatusLabel = "Inactivo";
+        } else if (p.transplantStatus === "PRE_TRANSPLANT_EVALUATION" || p.transplantStatus === "RETRANSPLANT_EVALUATION") {
+          waitlistStatusLabel = "Evaluación";
+        } else if (p.transplantStatus?.startsWith("POST_TRANSPLANT") || p.transplantStatus === "Trasplantado") {
+          waitlistStatusLabel = "Trasplantado";
+        }
+
+        if (foundCand) {
+          foundCand.status = waitlistStatusLabel;
+          if (p.patientName) foundCand.patientName = p.patientName;
+          if (p.bloodType) foundCand.bloodType = p.bloodType;
+          if (p.cpra !== undefined) foundCand.cpra = p.cpra;
+          if (p.entryDate) foundCand.entryDate = p.entryDate;
+          if (p.insurer) foundCand.insurer = p.insurer;
+          if (p.regional) foundCand.regional = p.regional;
+        } else {
+          if (waitlistPhases.includes(p.transplantStatus || p.status || "")) {
+            dynamicWaitlist.push({
+              id: `W-${p.id}`,
+              patientId: p.id,
+              patientName: p.patientName || `${p.lastName || ""}, ${p.firstName || ""}`.trim(),
+              status: waitlistStatusLabel,
+              bloodType: p.bloodType || "O+",
+              cpra: p.cpra || 0,
+              waitTimeDays: p.waitTimeDays || Math.max(0, Math.floor((Date.now() - new Date(p.entryDate || p.createdAt || Date.now()).getTime()) / (1000 * 60 * 60 * 24))),
+              insurer: p.insurer || "EPS Sura",
+              regional: p.regional || "Antioquia",
+              entryDate: p.entryDate || p.createdAt?.split("T")[0] || new Date().toISOString().split("T")[0]
+            });
+          }
+        }
+      });
+
+      const candidates = await Promise.all(dynamicWaitlist.map(async (cand) => {
+        const patient = allPatients.find(p => p.id === cand.patientId || p.patientId === cand.patientId);
         if (patient) {
           return await getEnrichedPatient(patient);
         }
@@ -1733,7 +2289,7 @@ async function startServer() {
 
     // Filter active waitlist candidates
     const activeCandidatesList = candidates.filter(c => c.status === 'Activo' || c.status === 'Active');
-    const inactiveCandidatesList = candidates.filter(c => c.status === 'Inactivo' || c.status === 'Inactive');
+    const inactiveCandidatesList = candidates.filter(c => c.status === 'Inactivo' || c.status === 'Inactive' || c.status === 'Inactivo de forma temporal');
     const studyCandidatesList = candidates.filter(c => {
       const statusStr = (c.status || '').toLowerCase();
       return statusStr === 'evaluación' || statusStr === 'evaluation' || statusStr === 'en estudio' || statusStr === 'estudio';
@@ -2002,6 +2558,17 @@ async function startServer() {
            } else if (section === "clinical") {
              if (data.entryDate) wl.entryDate = data.entryDate;
              if (data.regional) wl.regional = data.regional;
+             if (data.transplantStatus) {
+               if (data.transplantStatus === "ACTIVE_WAITLIST" || data.transplantStatus === "WAITLIST_ACTIVE") {
+                 wl.status = "Activo";
+               } else if (data.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || data.transplantStatus === "INACTIVE_WAITLIST" || data.transplantStatus === "WAITLIST_INACTIVE") {
+                 wl.status = "Inactivo";
+               } else if (data.transplantStatus === "PRE_TRANSPLANT_EVALUATION" || data.transplantStatus === "RETRANSPLANT_EVALUATION") {
+                 wl.status = "Evaluación";
+               } else if (data.transplantStatus?.startsWith("POST_TRANSPLANT") || data.transplantStatus === "Trasplantado") {
+                 wl.status = "Trasplantado";
+               }
+             }
            } else if (section === "immunology") {
              if (data.bloodType) wl.bloodType = data.bloodType;
              if (data.cpra) wl.cpra = parseInt(data.cpra) || 0;
@@ -2177,20 +2744,62 @@ async function startServer() {
       patientName,
       firstName,
       lastName,
+      primerNombre: patientData.primerNombre || firstName.split(" ")[0] || "",
+      segundoNombre: patientData.segundoNombre || firstName.split(" ").slice(1).join(" ") || "",
+      primerApellido: patientData.primerApellido || lastName.split(" ")[0] || "",
+      segundoApellido: patientData.segundoApellido || lastName.split(" ").slice(1).join(" ") || "",
+      docType: patientData.docType || "ID",
+      birthCountry: patientData.birthCountry || "Colombia",
+      maritalStatus: patientData.maritalStatus || "",
       bloodType: patientData.bloodType || "O+",
+      vitalStatus: patientData.vitalStatus || "Vivo",
+      phoneCelular: patientData.phoneCelular || patientData.phone || "",
+      phoneFijo: patientData.phoneFijo || "",
+      address: patientData.address || "",
+      alternativeAddress: patientData.alternativeAddress || "",
+      residenceCountry: patientData.residenceCountry || "Colombia",
+      residenceState: patientData.residenceState || "",
+      residenceCity: patientData.residenceCity || "",
+      assignedClinic: patientData.assignedClinic || "",
+      residenceZone: patientData.residenceZone || "",
+      email: patientData.email || "",
+      habeasDataConsent: patientData.habeasDataConsent === true || patientData.habeasDataConsent === "true",
+      
+      affiliateType: patientData.affiliateType || "",
+      ssgAffiliationType: patientData.ssgAffiliationType || "",
+      educationLevel: patientData.educationLevel || "",
+      ethnicGroup: patientData.ethnicGroup || "",
+      populationGroup: patientData.populationGroup || "",
+      disabilityType: patientData.disabilityType || "Sin discapacidad",
+      occupation: patientData.occupation || "",
+      eps: patientData.eps || patientData.insurer || "EPS Sura",
+      epsAffiliationDate: patientData.epsAffiliationDate || "",
+      prepaidMedicine: patientData.prepaidMedicine || "",
+      careProgram: patientData.careProgram || "",
+      generalNotes: patientData.generalNotes || "",
+
+      guardianName: patientData.guardianName || "",
+      guardianPhone: patientData.guardianPhone || "",
+      guardianRelationship: patientData.guardianRelationship || "",
+
+      responsibleName: patientData.responsibleName || "",
+      responsiblePhone: patientData.responsiblePhone || "",
+      responsibleRelationship: patientData.responsibleRelationship || "",
+
+      bloodTypeIndex: patientData.bloodType || "O+",
       rh: patientData.rh || "Positivo",
       transplantStatus: mappedTransplantStatus,
       transplantDate: statusRequested === "Trasplantado" ? (patientData.transplantDate || entryDate) : undefined,
       dialysisStatus,
       dialysisModality: dialysisStatus ? (patientData.dialysisModality || "Unknown") : "None",
       activeFollowupStatus: true,
-      phone: patientData.phone || "",
+      phone: patientData.phoneCelular || patientData.phone || "",
       phones: patientData.phones || (patientData.phone ? [patientData.phone] : []),
       entryDate: entryDate,
       createdAt: now.toISOString(),
-      regional: patientData.regional || "Antioquia",
-      insurer: patientData.insurer || "EPS Sura",
-      regimen: patientData.regimen || "Contributivo",
+      regional: patientData.residenceState || patientData.regional || "Antioquia",
+      insurer: patientData.eps || patientData.insurer || "EPS Sura",
+      regimen: patientData.ssgAffiliationType || patientData.regimen || "Contributivo",
       dob: patientData.dob || "",
       age: patientData.age || ""
     };
@@ -2202,10 +2811,67 @@ async function startServer() {
       await db.collection("patients").doc(newId).set(newPatient);
       
       const newProfile = {
-        demographics: { dob: patientData.dob, age: patientData.age, weight: patientData.weight, height: patientData.height, covidVaccineDate: patientData.covidVaccineDate, sex: patientData.sex || "M" },
-        contact: { phone: patientData.phone, email: patientData.email || "", address: patientData.address || "" },
+        demographics: { 
+          dob: patientData.dob, 
+          age: patientData.age, 
+          weight: patientData.weight || "", 
+          height: patientData.height || "", 
+          covidVaccineDate: patientData.covidVaccineDate || "", 
+          sex: patientData.sex || "M",
+          primerNombre: patientData.primerNombre || "",
+          segundoNombre: patientData.segundoNombre || "",
+          primerApellido: patientData.primerApellido || "",
+          segundoApellido: patientData.segundoApellido || "",
+          docType: patientData.docType || "ID",
+          birthCountry: patientData.birthCountry || "Colombia",
+          maritalStatus: patientData.maritalStatus || "",
+          vitalStatus: patientData.vitalStatus || "Vivo",
+          
+          affiliateType: patientData.affiliateType || "",
+          ssgAffiliationType: patientData.ssgAffiliationType || "",
+          educationLevel: patientData.educationLevel || "",
+          ethnicGroup: patientData.ethnicGroup || "",
+          populationGroup: patientData.populationGroup || "",
+          disabilityType: patientData.disabilityType || "Sin discapacidad",
+          occupation: patientData.occupation || "",
+          eps: patientData.eps || patientData.insurer || "EPS Sura",
+          epsAffiliationDate: patientData.epsAffiliationDate || "",
+          prepaidMedicine: patientData.prepaidMedicine || "",
+          careProgram: patientData.careProgram || "",
+          generalNotes: patientData.generalNotes || "",
+          
+          insurer: patientData.eps || patientData.insurer || "EPS Sura",
+          regimen: patientData.ssgAffiliationType || patientData.regimen || "Contributivo",
+          regional: patientData.residenceState || patientData.regional || "Antioquia",
+          bloodType: patientData.bloodType || "O+",
+          rh: patientData.rh || "Positivo",
+        },
+        contact: { 
+          phone: patientData.phoneCelular || patientData.phone || "",
+          phoneCelular: patientData.phoneCelular || "",
+          phoneFijo: patientData.phoneFijo || "",
+          address: patientData.address || "",
+          alternativeAddress: patientData.alternativeAddress || "",
+          residenceCountry: patientData.residenceCountry || "Colombia",
+          residenceState: patientData.residenceState || "",
+          residenceCity: patientData.residenceCity || "",
+          assignedClinic: patientData.assignedClinic || "",
+          residenceZone: patientData.residenceZone || "",
+          email: patientData.email || "",
+          habeasDataConsent: patientData.habeasDataConsent === true || patientData.habeasDataConsent === "true",
+        },
+        guardian: {
+          name: patientData.guardianName || "",
+          phone: patientData.guardianPhone || "",
+          relationship: patientData.guardianRelationship || "",
+        },
+        responsible: {
+          name: patientData.responsibleName || "",
+          phone: patientData.responsiblePhone || "",
+          relationship: patientData.responsibleRelationship || "",
+        },
         immunology: { bloodType: patientData.bloodType || "O+", rh: patientData.rh || "Positivo", hla: patientData.hla || { a1: "", a2: "", b1: "", b2: "", c1: "", c2: "", dr1: "", dr2: "", dq1: "", dq2: "" }, praDate: patientData.praDate || "", praQuantitative: patientData.praQuantitative || "", praSingle: patientData.praSingle || "", orderPra: patientData.orderPra || false, cpra: parseInt(patientData.praQuantitative || "0") },
-        clinical: { entryDate: patientData.entryDate || new Date().toISOString().split('T')[0], medicalBoardDate: patientData.medicalBoardDate || "", dialysis: dialysisLabel, dialysisStartDate: dialysisStatus ? (patientData.dialysisStartDate || "") : "", historySummary: patientData.historySummary || "", lastConsultObs: patientData.lastConsultObs || "", insurer: patientData.insurer || "EPS Sura", regional: patientData.regional || "Antioquia", resident: patientData.resident || "", combinedTxType: patientData.combinedTxType || "", studyDate: patientData.studyDate || "", lastConsultDate: patientData.lastConsultDate || "", nextConsultDate: patientData.nextConsultDate || "", surgeryConsult: patientData.surgeryConsult || "", serumLeftDate: patientData.serumLeftDate || "", revisionDate: patientData.revisionDate || "", inactivationDate: patientData.inactivationDate || "", advanceDirectives: patientData.advanceDirectives || "" }
+        clinical: { entryDate: patientData.entryDate || new Date().toISOString().split('T')[0], medicalBoardDate: patientData.medicalBoardDate || "", dialysis: dialysisLabel, dialysisStartDate: dialysisStatus ? (patientData.dialysisStartDate || "") : "", historySummary: patientData.historySummary || "", lastConsultObs: patientData.lastConsultObs || "", insurer: patientData.eps || patientData.insurer || "EPS Sura", regional: patientData.residenceState || patientData.regional || "Antioquia", resident: patientData.resident || "", combinedTxType: patientData.combinedTxType || "", studyDate: patientData.studyDate || "", lastConsultDate: patientData.lastConsultDate || "", nextConsultDate: patientData.nextConsultDate || "", surgeryConsult: patientData.surgeryConsult || "", serumLeftDate: patientData.serumLeftDate || "", revisionDate: patientData.revisionDate || "", inactivationDate: patientData.inactivationDate || "", advanceDirectives: patientData.advanceDirectives || "" }
       };
       mockPatientProfiles[newId] = newProfile;
       await db.collection("patient_profiles").doc(newId).set(newProfile);
@@ -2895,7 +3561,7 @@ El esquema JSON que debes devolver es una estructura que contiene exclusivamente
 
 Devuelve un único objeto JSON que se adecúe perfectamente a esta estructura. No añadas Markdown extra, solo el objeto JSON plano solicitado.`;
 
-      const response = await ai.models.generateContent({
+      const response = await generateContentWithFallback(ai, {
         model: "gemini-3.5-flash",
         contents: [filePart, { text: promptText }],
         config: {

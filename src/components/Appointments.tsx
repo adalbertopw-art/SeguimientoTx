@@ -1,5 +1,5 @@
 import { useState, useEffect, FormEvent } from "react";
-import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2, MessageSquare, Sliders, Mic, MicOff, Volume2, VolumeX, Trash2, X } from "lucide-react";
+import { Plus, Calendar as CalendarIcon, Clock, CheckCircle2, AlertCircle, Video, UserMinus, BarChart3, ListFilter, MapPin, Upload, FileSpreadsheet, Loader2, MessageSquare, Sliders, Mic, MicOff, Volume2, VolumeX, Trash2, X, ChevronLeft, ChevronRight } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -171,10 +171,12 @@ export function Appointments() {
   const [dayError, setDayError] = useState<string>("");
   const [patientStatusFilter, setPatientStatusFilter] = useState<string>("ALL");
   const [calProviderFilter, setCalProviderFilter] = useState<string>("ALL");
+  const [calTypeFilter, setCalTypeFilter] = useState<string>("ALL");
   const [listDateFilter, setListDateFilter] = useState<string>("");
   const [listTypeFilter, setListTypeFilter] = useState<string>("ALL");
   const [listStatusFilter, setListStatusFilter] = useState<string>("ALL");
   const [view, setView] = useState<any>(Views.MONTH);
+  const [visualMode, setVisualMode] = useState<string>("semana_basica");
   const [date, setDate] = useState(new Date());
   const [slotHeight, setSlotHeight] = useState(60);
 
@@ -350,6 +352,7 @@ export function Appointments() {
 
   const calendarEvents = appointments
     .filter(apt => (calProviderFilter === "ALL" || apt.provider === calProviderFilter) && apt.status !== "Canceled" && apt.status !== "Cancelled")
+    .filter(apt => calTypeFilter === "ALL" || (apt.type && apt.type.includes(calTypeFilter)))
     .map(apt => {
       const start = parseAptDate(apt.date, apt.time);
       if (!start) return null;
@@ -390,6 +393,102 @@ export function Appointments() {
   const getDayName = (day: number) => {
     const names = ["Dom", "Lun", "Mar", "Mié", "Jue", "Vie", "Sáb"];
     return names[day];
+  };
+
+  const formatWeekRange = (d: Date) => {
+    const sunday = new Date(d);
+    sunday.setDate(d.getDate() - d.getDay());
+    const saturday = new Date(sunday);
+    saturday.setDate(sunday.getDate() + 6);
+
+    const months = [
+      "enero", "febrero", "marzo", "abril", "mayo", "junio",
+      "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+    ];
+
+    const startDay = sunday.getDate();
+    const startMonth = months[sunday.getMonth()];
+    const startYear = sunday.getFullYear();
+
+    const endDay = saturday.getDate();
+    const endMonth = months[saturday.getMonth()];
+    const endYear = saturday.getFullYear();
+
+    if (startYear !== endYear) {
+      return `${startDay} de ${startMonth} de ${startYear} - ${endDay} de ${endMonth} de ${endYear}`;
+    } else if (startMonth !== endMonth) {
+      return `${startDay} de ${startMonth} - ${endDay} de ${endMonth} de ${startYear}`;
+    } else {
+      return `${startDay} - ${endDay} de ${startMonth} de ${startYear}`;
+    }
+  };
+
+  const formatMonthTitle = (d: Date) => {
+    const months = [
+      "Enero", "Febrero", "Marzo", "Abril", "Mayo", "Junio",
+      "Julio", "Agosto", "Septiembre", "Octubre", "Noviembre", "Diciembre"
+    ];
+    return `${months[d.getMonth()]} de ${d.getFullYear()}`;
+  };
+
+  const formatDayTitle = (d: Date) => {
+    const days = ["Domingo", "Lunes", "Martes", "Miércoles", "Jueves", "Viernes", "Sábado"];
+    const months = [
+      "enero", "febrero", "marzo", "abril", "mayo", "junio",
+      "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"
+    ];
+    return `${days[d.getDay()]} ${d.getDate()} de ${months[d.getMonth()]} de ${d.getFullYear()}`;
+  };
+
+  const formatTime12h = (dateObj: Date) => {
+    let hours = dateObj.getHours();
+    const minutes = dateObj.getMinutes();
+    const ampm = hours >= 12 ? 'pm' : 'am';
+    hours = hours % 12;
+    hours = hours ? hours : 12; 
+    const minStr = minutes < 10 ? '0' + minutes : minutes;
+    return `${hours}:${minStr} ${ampm}`;
+  };
+
+  const handlePrev = () => {
+    const d = new Date(date);
+    if (visualMode === "semana_basica" || view === Views.WEEK || view === Views.WORK_WEEK) {
+      d.setDate(d.getDate() - 7);
+    } else if (view === Views.MONTH) {
+      d.setMonth(d.getMonth() - 1);
+    } else if (view === Views.DAY) {
+      d.setDate(d.getDate() - 1);
+    } else {
+      d.setDate(d.getDate() - 7);
+    }
+    setDate(d);
+  };
+
+  const handleNext = () => {
+    const d = new Date(date);
+    if (visualMode === "semana_basica" || view === Views.WEEK || view === Views.WORK_WEEK) {
+      d.setDate(d.getDate() + 7);
+    } else if (view === Views.MONTH) {
+      d.setMonth(d.getMonth() + 1);
+    } else if (view === Views.DAY) {
+      d.setDate(d.getDate() + 1);
+    } else {
+      d.setDate(d.getDate() + 7);
+    }
+    setDate(d);
+  };
+
+  const handleVisualModeChange = (val: string) => {
+    setVisualMode(val);
+    if (val === "calendario_mes") {
+      setView(Views.MONTH);
+    } else if (val === "calendario_semana") {
+      setView(Views.WORK_WEEK);
+    } else if (val === "calendario_dia") {
+      setView(Views.DAY);
+    } else if (val === "calendario_agenda") {
+      setView(Views.AGENDA);
+    }
   };
 
   // Chat client states
@@ -640,8 +739,8 @@ export function Appointments() {
       
       // Sort by date and time
       const sorted = aptData.sort((a, b) => {
-        const dateA = new Date(`${a.date}T${a.time}`);
-        const dateB = new Date(`${b.date}T${b.time}`);
+        const dateA = parseAptDate(a.date, a.time) || new Date(0);
+        const dateB = parseAptDate(b.date, b.time) || new Date(0);
         return dateB.getTime() - dateA.getTime();
       });
 
@@ -1062,16 +1161,6 @@ export function Appointments() {
   return (
     <div className="space-y-6">
       <style dangerouslySetInnerHTML={{ __html: `
-        /* Hide weekends in react-big-calendar month view */
-        .rbc-month-view .rbc-header:nth-last-child(1),
-        .rbc-month-view .rbc-header:nth-last-child(2),
-        .rbc-month-view .rbc-day-bg:nth-last-child(1),
-        .rbc-month-view .rbc-day-bg:nth-last-child(2),
-        .rbc-month-view .rbc-date-cell:nth-last-child(1),
-        .rbc-month-view .rbc-date-cell:nth-last-child(2) {
-          display: none !important;
-        }
-
         /* Dynamic Slot Height and visual improvements for overlapping */
         .rbc-timeslot-group {
           min-height: ${slotHeight}px !important;
@@ -1719,6 +1808,46 @@ export function Appointments() {
 
               <div className="pt-4 border-t space-y-3">
                 <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block">
+                  Filtrar por Tipo
+                </Label>
+                <div className="space-y-2">
+                  <Button 
+                    variant={calTypeFilter === "ALL" ? "default" : "outline"} 
+                    size="sm" 
+                    className="w-full justify-start h-8 text-xs font-medium"
+                    onClick={() => setCalTypeFilter("ALL")}
+                  >
+                    Todos los tipos
+                  </Button>
+                  <Button 
+                    variant={calTypeFilter === "FOLLOWUP" ? "default" : "outline"} 
+                    size="sm" 
+                    className="w-full justify-start h-8 text-xs font-medium"
+                    onClick={() => setCalTypeFilter("FOLLOWUP")}
+                  >
+                    Seguimiento Post-Tx
+                  </Button>
+                  <Button 
+                    variant={calTypeFilter === "EVAL" ? "default" : "outline"} 
+                    size="sm" 
+                    className="w-full justify-start h-8 text-xs font-medium"
+                    onClick={() => setCalTypeFilter("EVAL")}
+                  >
+                    Evaluación Pre-Tx
+                  </Button>
+                  <Button 
+                    variant={calTypeFilter === "WAITLIST" ? "default" : "outline"} 
+                    size="sm" 
+                    className="w-full justify-start h-8 text-xs font-medium"
+                    onClick={() => setCalTypeFilter("WAITLIST")}
+                  >
+                    Control de Lista
+                  </Button>
+                </div>
+              </div>
+
+              <div className="pt-4 border-t space-y-3">
+                <Label className="text-[10px] font-bold text-slate-500 uppercase tracking-widest block">
                   Leyenda de Estados
                 </Label>
                 <div className="space-y-1.5">
@@ -1746,187 +1875,458 @@ export function Appointments() {
             </div>
 
             {/* Main Calendar Area */}
-            <div className="flex-1 p-4 bg-white relative overflow-hidden">
-              <DnDCalendar
-                localizer={localizer}
-                events={calendarEvents}
-                startAccessor={(e: any) => e.start}
-                endAccessor={(e: any) => e.end}
-                draggableAccessor={(e: any) => e.start >= new Date()}
-                selectable
-                onSelectSlot={handleSelectSlot}
-                view={view}
-                onView={(v) => setView(v)}
-                date={date}
-                onNavigate={(d) => setDate(d)}
-                min={new Date(0, 0, 0, 7, 0, 0)}
-                max={new Date(0, 0, 0, 19, 0, 0)}
-                step={30}
-                timeslots={2}
-                onEventDrop={onEventDrop}
-                resizable={false}
-                components={{
-                  timeGutterHeader: () => (
-                    <div className="relative h-full flex flex-col items-center justify-center p-1 font-bold text-[10px] uppercase text-slate-400 bg-slate-50 border-r border-b">
-                      <span>{t('common.time', 'Hora')}</span>
-                      <div 
-                        className="absolute bottom-[-3px] left-0 right-0 h-[6px] cursor-ns-resize bg-blue-500/10 hover:bg-blue-500 z-[100] transition-colors"
-                        onMouseDown={handleSlotResize}
-                        title="Arrastra el borde inferior para ajustar altura de filas"
-                      />
-                    </div>
-                  ),
-                  event: ({ event }: any) => {
-                    const status = event.resource.status;
-                    const isConfirmed = status === 'Confirmed';
-                    const isNoShow = status === 'No-Show' || status === 'No-show';
-                    const isOpen = activePopover === event.resource.id;
-                    
-                    return (
-                      <Popover open={isOpen} onOpenChange={(open) => setActivePopover(open ? event.resource.id : null)}>
-                        <PopoverTrigger>
-                          <div className="flex items-start gap-1.5 h-full overflow-hidden px-1 py-0.5 cursor-pointer w-full text-left" title={`${event.resource.patientName}${event.resource.displayId ? ` (Documento: ${event.resource.displayId})` : ''}`}>
-                            <div className={`mt-1 h-2 w-2 rounded-full shrink-0 ${isConfirmed ? 'bg-green-400' : isNoShow ? 'bg-white border border-red-200' : 'bg-white/40'}`} />
-                            <div className="flex flex-col min-w-0 leading-tight">
-                              <span className="font-bold truncate text-[11px] md:text-[12px] block text-white tracking-tight">
-                                {event.resource.patientName}
-                              </span>
-                              <span className="opacity-90 text-[9px] truncate block uppercase font-medium tracking-tighter">
-                                {event.resource.time} | {String(t(`appointments.${event.resource.type.toLowerCase()}`, event.resource.type))}
-                              </span>
-                            </div>
-                          </div>
-                        </PopoverTrigger>
-                        <PopoverContent className="w-52 p-2" align="start">
-                          <div className="space-y-2">
-                            <div className="pb-2 border-b">
-                              <p className="text-xs font-bold truncate">{event.resource.patientName}</p>
-                              {event.resource.displayId && <p className="text-[10px] text-primary/80 font-medium tracking-tight">Documento: {event.resource.displayId}</p>}
-                              <p className="text-[10px] text-muted-foreground">{event.resource.date} | {event.resource.time}</p>
-                            </div>
-                            <div className="grid grid-cols-1 gap-1">
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-7 justify-start text-[11px] text-green-600 hover:text-green-700 hover:bg-green-50"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  updateAptStatus(event.resource.id, 'Confirmed');
-                                }}
-                              >
-                                <CheckCircle2 className="h-3 w-3 mr-2" /> Confirmar Asistencia
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-7 justify-start text-[11px] text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleAttendedAndScheduleNext(event.resource);
-                                }}
-                              >
-                                <CalendarIcon className="h-3 w-3 mr-2" /> Asistió y Agendar Sig.
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-7 justify-start text-[11px] text-red-600 hover:text-red-700 hover:bg-red-50"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  updateAptStatus(event.resource.id, 'No-Show');
-                                }}
-                              >
-                                <UserMinus className="h-3 w-3 mr-2" /> Marcar Inasistencia
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-7 justify-start text-[11px]"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  setEditingApt(event.resource);
-                                  setEditAptOpen(true);
-                                  setActivePopover(null);
-                                }}
-                              >
-                                <Plus className="h-3 w-3 mr-2 rotate-45" /> Reprogramar / Editar
-                              </Button>
-                              <Button 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-7 justify-start text-[11px] text-blue-600"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  sendWhatsAppReminder(event.resource);
-                                  setActivePopover(null);
-                                }}
-                              >
-                                <MessageSquare className="h-3 w-3 mr-2" /> Enviar Recordatorio
-                              </Button>
-                            </div>
-                          </div>
-                        </PopoverContent>
-                      </Popover>
-                    );
-                  }
-                }}
-                views={[Views.MONTH, Views.WORK_WEEK, Views.DAY, Views.AGENDA]}
-                defaultView={Views.MONTH}
-                style={{ height: '100%', minHeight: '600px' }}
-                culture="es"
-                messages={{
-                  next: "Sig.",
-                  previous: "Ant.",
-                  today: "Hoy",
-                  month: "Mes",
-                  week: "Semana (Lab.)",
-                  work_week: "Semana",
-                  day: "Día",
-                  agenda: "Agenda",
-                  date: "Fecha",
-                  time: "Hora",
-                  event: "Evento"
-                }}
-                onSelectEvent={() => {}}
-                eventPropGetter={(event: any) => {
-                  const status = event.resource.status;
-                  const provider = event.resource.provider;
-                  
-                  let backgroundColor = getDocColor(provider);
-                  let opacity = 1;
-                  let border = '1px solid rgba(255,255,255,0.1)';
+            <div className="flex-1 p-4 bg-white relative overflow-hidden flex flex-col min-h-[700px]">
+              {/* Navigation and View Select Toolbar */}
+              <div className="flex flex-col sm:flex-row items-center justify-between gap-4 pb-4 border-b border-slate-100 mb-4 bg-transparent select-none">
+                <div className="flex items-center gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-9 px-4 text-xs font-semibold text-slate-700 bg-white border-slate-200 hover:bg-slate-50 transition-colors"
+                    onClick={() => setDate(new Date())}
+                  >
+                    Hoy
+                  </Button>
+                  <div className="flex items-center border border-slate-200 rounded-md bg-white">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-slate-600 hover:text-slate-800 hover:bg-slate-50 border-r border-slate-100 rounded-r-none"
+                      onClick={handlePrev}
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </Button>
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className="h-8 w-8 text-slate-600 hover:text-slate-800 hover:bg-slate-50 rounded-l-none"
+                      onClick={handleNext}
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </Button>
+                  </div>
+                </div>
 
-                  if (status === 'Confirmed') {
-                    // Slight glow or distinct border
-                    border = '1px solid rgba(255,255,255,0.5)';
-                  } else if (status === 'No-Show' || status === 'No-show') {
-                    backgroundColor = '#ef4444'; // Red 500
-                  } else if (status === 'Cancelled') {
-                    backgroundColor = '#94a3b8'; // Slate 400
-                    opacity = 0.6;
+                <div className="text-sm font-bold text-slate-700 font-sans tracking-tight">
+                  {visualMode === "semana_basica" || view === Views.WEEK || view === Views.WORK_WEEK
+                    ? formatWeekRange(date)
+                    : view === Views.MONTH
+                    ? formatMonthTitle(date)
+                    : formatDayTitle(date)
                   }
-                  
-                  return {
-                    style: {
-                      backgroundColor,
-                      opacity,
-                      border,
-                      borderRadius: '4px',
-                      fontSize: '11px',
-                      color: 'white',
-                      fontWeight: 500,
-                      boxShadow: '0 1px 3px rgba(0,0,0,0.15)',
-                      margin: '1px 0'
+                </div>
+
+                <div className="flex items-center gap-2">
+                  <span className="text-xs text-slate-500 font-medium whitespace-nowrap">Visualización:</span>
+                  <Select value={visualMode} onValueChange={handleVisualModeChange}>
+                    <SelectTrigger className="w-[185px] h-9 bg-white text-xs border-slate-250 text-slate-700 font-semibold focus:ring-0">
+                      <SelectValue placeholder="Visualización" />
+                    </SelectTrigger>
+                    <SelectContent className="text-xs">
+                      <SelectItem value="semana_basica">Semana básica</SelectItem>
+                      <SelectItem value="calendario_mes">Calendario (Mes)</SelectItem>
+                      <SelectItem value="calendario_semana">Calendario (Semana)</SelectItem>
+                      <SelectItem value="calendario_dia">Calendario (Día)</SelectItem>
+                      <SelectItem value="calendario_agenda">Calendario (Agenda)</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+              </div>
+
+              {visualMode === "semana_basica" ? (
+                /* Custom 7-day Basic Week View Grid */
+                <div className="grid grid-cols-1 md:grid-cols-7 gap-3 mt-1 h-full flex-1 min-h-[580px]">
+                  {(() => {
+                    const sundayOfCurrentWeek = new Date(date);
+                    sundayOfCurrentWeek.setDate(date.getDate() - date.getDay());
+                    sundayOfCurrentWeek.setHours(0, 0, 0, 0);
+
+                    return Array.from({ length: 7 }, (_, i) => {
+                      const dayDate = new Date(sundayOfCurrentWeek);
+                      dayDate.setDate(sundayOfCurrentWeek.getDate() + i);
+                      const isToday = new Date().toDateString() === dayDate.toDateString();
+
+                      // Get events for this specific day
+                      const dayEvents = calendarEvents.filter(evt => {
+                        if (!evt || !evt.start) return false;
+                        const eDate = new Date(evt.start);
+                        return eDate.getFullYear() === dayDate.getFullYear() &&
+                               eDate.getMonth() === dayDate.getMonth() &&
+                               eDate.getDate() === dayDate.getDate();
+                      });
+
+                      // Sort ascending by start time
+                      const sortedDayEvents = [...dayEvents].sort((a, b) => a.start.getTime() - b.start.getTime());
+
+                      return (
+                        <div 
+                          key={i} 
+                          className={`flex flex-col rounded-xl border p-2.5 bg-slate-50/40 h-full min-h-[420px] transition-all ${isToday ? 'border-indigo-200 bg-indigo-50/10 shadow-[0_4px_12px_rgba(99,102,241,0.03)]' : 'border-slate-100'}`}
+                        >
+                          {/* Column Header */}
+                          <div className="text-center pb-2.5 border-b border-dashed border-slate-200 mb-3 flex flex-col items-center select-none">
+                            <span className={`text-[10px] font-bold tracking-wider uppercase ${isToday ? 'text-primary' : 'text-slate-400'}`}>
+                              {getDayName(dayDate.getDay())}
+                            </span>
+                            <span className={`mt-1 text-base font-extrabold font-sans h-7 w-7 rounded-full flex items-center justify-center transition-all ${isToday ? 'bg-primary text-white shadow-sm font-black' : 'text-slate-700'}`}>
+                              {dayDate.getDate()}
+                            </span>
+                          </div>
+
+                          {/* Appointments List for Day */}
+                          <div className="space-y-2 flex-1 overflow-y-auto pr-0.5 max-h-[480px]">
+                            {sortedDayEvents.length > 0 ? (
+                              sortedDayEvents.map((evt: any) => {
+                                const status = evt.resource.status;
+                                const isConfirmed = status === 'Confirmed';
+                                const isNoShow = status === 'No-Show' || status === 'No-show';
+                                const isCancelled = status === 'Cancelled';
+                                const doctorColor = getDocColor(evt.resource.provider);
+                                const isOpen = activePopover === evt.resource.id;
+
+                                return (
+                                  <Popover 
+                                    key={evt.id} 
+                                    open={isOpen} 
+                                    onOpenChange={(open) => setActivePopover(open ? evt.resource.id : null)}
+                                  >
+                                    <PopoverTrigger>
+                                      <div
+                                        className={`w-full text-left rounded-lg bg-white border border-slate-150 p-2 hover:shadow-md hover:border-indigo-200 transition-all duration-200 cursor-pointer block relative ${isCancelled ? 'opacity-60 bg-slate-50' : 'shadow-[0_1px_3px_rgba(0,0,0,0.02)]'}`}
+                                        style={{
+                                          borderLeft: `4px solid ${doctorColor}`
+                                        }}
+                                      >
+                                        {/* Header: Time & status indicator */}
+                                        <div className="flex items-center justify-between gap-1 mb-1">
+                                          <span className="text-[9.5px] font-medium text-slate-500 font-mono tracking-tight shrink-0">
+                                            {formatTime12h(evt.start)} - {formatTime12h(evt.end)}
+                                          </span>
+                                          {/* Status circle indicators */}
+                                          <div className="flex items-center gap-1 shrink-0">
+                                            <div 
+                                              className={`h-2 w-2 rounded-full ${isConfirmed ? 'bg-green-500' : isNoShow ? 'bg-red-500' : isCancelled ? 'bg-slate-400' : 'bg-blue-400'}`} 
+                                              title={status}
+                                            />
+                                            {isConfirmed ? (
+                                              <span className="text-[9px] text-green-600 font-bold" title="Confirmado">✓</span>
+                                            ) : isNoShow ? (
+                                              <span className="text-[9px] text-red-600 font-bold" title="Inasistencia">✗</span>
+                                            ) : null}
+                                          </div>
+                                        </div>
+
+                                        {/* Patient Name */}
+                                        <div className="font-bold text-[10px] text-slate-800 leading-snug tracking-tight truncate uppercase">
+                                          {evt.resource.patientName}
+                                        </div>
+
+                                        {/* Doctor and consultation type */}
+                                        <div className="text-[8.5px] text-slate-400 font-medium truncate mt-1 flex items-center justify-between">
+                                          <span className="font-semibold text-slate-500">Dr(a). {evt.resource.provider?.split(' ').pop()}</span>
+                                          <span className="bg-slate-100 text-slate-500 px-1 rounded-sm uppercase tracking-wider text-[7.5px] font-bold scale-90 origin-right">
+                                            {String(t(`appointments.${evt.resource.type.toLowerCase()}`, evt.resource.type))}
+                                          </span>
+                                        </div>
+                                      </div>
+                                    </PopoverTrigger>
+                                    <PopoverContent className="w-56 p-2.5" align="start">
+                                      <div className="space-y-2">
+                                        <div className="pb-2 border-b">
+                                          <p className="text-xs font-bold leading-tight uppercase text-slate-800">{evt.resource.patientName}</p>
+                                          {evt.resource.displayId && (
+                                            <p className="text-[10px] text-primary/80 font-semibold mt-0.5">
+                                              Documento: {evt.resource.displayId}
+                                            </p>
+                                          )}
+                                          <p className="text-[10px] text-slate-500 font-medium mt-0.5">
+                                            {evt.resource.date} | {evt.resource.time}
+                                          </p>
+                                          <p className="text-[9px] text-slate-400 font-medium mt-0.5">
+                                            Especialista: {evt.resource.provider}
+                                          </p>
+                                        </div>
+                                        <div className="grid grid-cols-1 gap-1">
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm" 
+                                            className="h-7 justify-start text-[11px] text-green-600 hover:text-green-700 hover:bg-green-50"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              updateAptStatus(evt.id, 'Confirmed');
+                                              setActivePopover(null);
+                                            }}
+                                          >
+                                            <CheckCircle2 className="h-3 w-3 mr-2" /> Confirmar Asistencia
+                                          </Button>
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm" 
+                                            className="h-7 justify-start text-[11px] text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              handleAttendedAndScheduleNext(evt.resource);
+                                              setActivePopover(null);
+                                            }}
+                                          >
+                                            <CalendarIcon className="h-3 w-3 mr-2" /> Asistió y Agendar Sig.
+                                          </Button>
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm" 
+                                            className="h-7 justify-start text-[11px] text-red-600 hover:text-red-700 hover:bg-red-50"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              updateAptStatus(evt.id, 'No-Show');
+                                              setActivePopover(null);
+                                            }}
+                                          >
+                                            <UserMinus className="h-3 w-3 mr-2" /> Marcar Inasistencia
+                                          </Button>
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm" 
+                                            className="h-7 justify-start text-[11px]"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              setEditingApt(evt.resource);
+                                              setEditAptOpen(true);
+                                              setActivePopover(null);
+                                            }}
+                                          >
+                                            <Plus className="h-3 w-3 mr-2 rotate-45" /> Reprogramar / Editar
+                                          </Button>
+                                          <Button 
+                                            variant="ghost" 
+                                            size="sm" 
+                                            className="h-7 justify-start text-[11px] text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                                            onClick={(e) => {
+                                              e.stopPropagation();
+                                              sendWhatsAppReminder(evt.resource);
+                                              setActivePopover(null);
+                                            }}
+                                          >
+                                            <MessageSquare className="h-3 w-3 mr-2" /> Enviar Recordatorio
+                                          </Button>
+                                        </div>
+                                      </div>
+                                    </PopoverContent>
+                                  </Popover>
+                                );
+                              })
+                            ) : (
+                              <div className="h-28 rounded-lg border border-dashed border-slate-150 flex flex-col items-center justify-center text-center p-2 text-slate-350 bg-white/50">
+                                <span className="text-[9px] font-medium">Sin citas</span>
+                              </div>
+                            )}
+                          </div>
+
+                          {/* Quick Add Appointment Button */}
+                          <button 
+                            type="button"
+                            onClick={() => {
+                              setSelectedDate(format(dayDate, "yyyy-MM-dd"));
+                              setQuickTimeSlot("");
+                              if (calProviderFilter !== "ALL") {
+                                setQuickProvider(calProviderFilter);
+                              } else {
+                                setQuickProvider("");
+                              }
+                              setQuickSchOpen(true);
+                            }}
+                            className="mt-2.5 w-full py-1.5 border border-dashed border-slate-200 hover:border-indigo-300 rounded-lg text-slate-400 hover:text-indigo-600 font-medium text-[9px] flex items-center justify-center gap-1 transition-all bg-white hover:bg-slate-50/50 cursor-pointer"
+                          >
+                            <Plus className="h-3 w-3" /> Agendar cita
+                          </button>
+                        </div>
+                      );
+                    });
+                  })()}
+                </div>
+              ) : (
+                <DnDCalendar
+                  localizer={localizer}
+                  events={calendarEvents}
+                  startAccessor={(e: any) => e.start}
+                  endAccessor={(e: any) => e.end}
+                  draggableAccessor={(e: any) => e.start >= new Date()}
+                  selectable
+                  onSelectSlot={handleSelectSlot}
+                  view={view}
+                  onView={(v) => {
+                    setView(v);
+                  }}
+                  date={date}
+                  onNavigate={(d) => setDate(d)}
+                  min={new Date(0, 0, 0, 7, 0, 0)}
+                  max={new Date(0, 0, 0, 19, 0, 0)}
+                  step={30}
+                  timeslots={2}
+                  onEventDrop={onEventDrop}
+                  resizable={false}
+                  toolbar={false}
+                  components={{
+                    timeGutterHeader: () => (
+                      <div className="relative h-full flex flex-col items-center justify-center p-1 font-bold text-[10px] uppercase text-slate-400 bg-slate-50 border-r border-b">
+                        <span>{t('common.time', 'Hora')}</span>
+                        <div 
+                          className="absolute bottom-[-3px] left-0 right-0 h-[6px] cursor-ns-resize bg-blue-500/10 hover:bg-blue-500 z-[100] transition-colors"
+                          onMouseDown={handleSlotResize}
+                          title="Arrastra el borde inferior para ajustar altura de filas"
+                        />
+                      </div>
+                    ),
+                    event: ({ event }: any) => {
+                      const status = event.resource.status;
+                      const isConfirmed = status === 'Confirmed';
+                      const isNoShow = status === 'No-Show' || status === 'No-show';
+                      const isOpen = activePopover === event.resource.id;
+                      
+                      return (
+                        <Popover open={isOpen} onOpenChange={(open) => setActivePopover(open ? event.resource.id : null)}>
+                          <PopoverTrigger>
+                            <div className="flex items-start gap-1.5 h-full overflow-hidden px-1 py-0.5 cursor-pointer w-full text-left" title={`${event.resource.patientName}${event.resource.displayId ? ` (Documento: ${event.resource.displayId})` : ''}`}>
+                              <div className={`mt-1 h-2 w-2 rounded-full shrink-0 ${isConfirmed ? 'bg-green-400' : isNoShow ? 'bg-white border border-red-200' : 'bg-white/40'}`} />
+                              <div className="flex flex-col min-w-0 leading-tight">
+                                <span className="font-bold truncate text-[11px] md:text-[12px] block text-white tracking-tight">
+                                  {event.resource.patientName}
+                                </span>
+                                <span className="opacity-90 text-[9px] truncate block uppercase font-medium tracking-tighter">
+                                  {event.resource.time} | {String(t(`appointments.${event.resource.type.toLowerCase()}`, event.resource.type))}
+                                </span>
+                              </div>
+                            </div>
+                          </PopoverTrigger>
+                          <PopoverContent className="w-52 p-2" align="start">
+                            <div className="space-y-2">
+                              <div className="pb-2 border-b">
+                                <p className="text-xs font-bold truncate">{event.resource.patientName}</p>
+                                {event.resource.displayId && <p className="text-[10px] text-primary/80 font-medium tracking-tight">Documento: {event.resource.displayId}</p>}
+                                <p className="text-[10px] text-muted-foreground">{event.resource.date} | {event.resource.time}</p>
+                              </div>
+                              <div className="grid grid-cols-1 gap-1">
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-7 justify-start text-[11px] text-green-600 hover:text-green-700 hover:bg-green-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateAptStatus(event.resource.id, 'Confirmed');
+                                  }}
+                                >
+                                  <CheckCircle2 className="h-3 w-3 mr-2" /> Confirmar Asistencia
+                                </Button>
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-7 justify-start text-[11px] text-indigo-600 hover:text-indigo-700 hover:bg-indigo-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    handleAttendedAndScheduleNext(event.resource);
+                                  }}
+                                >
+                                  <CalendarIcon className="h-3 w-3 mr-2" /> Asistió y Agendar Sig.
+                                </Button>
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-7 justify-start text-[11px] text-red-600 hover:text-red-700 hover:bg-red-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    updateAptStatus(event.resource.id, 'No-Show');
+                                  }}
+                                >
+                                  <UserMinus className="h-3 w-3 mr-2" /> Marcar Inasistencia
+                                </Button>
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-7 justify-start text-[11px]"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setEditingApt(event.resource);
+                                    setEditAptOpen(true);
+                                    setActivePopover(null);
+                                  }}
+                                >
+                                  <Plus className="h-3 w-3 mr-2 rotate-45" /> Reprogramar / Editar
+                                </Button>
+                                <Button 
+                                  variant="ghost" 
+                                  size="sm" 
+                                  className="h-7 justify-start text-[11px] text-blue-600 hover:text-blue-700 hover:bg-blue-50"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    sendWhatsAppReminder(event.resource);
+                                    setActivePopover(null);
+                                  }}
+                                >
+                                  <MessageSquare className="h-3 w-3 mr-2" /> Enviar Recordatorio
+                                </Button>
+                              </div>
+                            </div>
+                          </PopoverContent>
+                        </Popover>
+                      );
                     }
-                  };
-                }}
-                tooltipAccessor={(event: any) => {
-                  const s = event.resource.status.toLowerCase();
-                  const statusLabel = t(`appointments.${s === 'no-show' ? 'no_show_label' : s}`, event.resource.status);
-                  const idLabel = event.resource.displayId ? ` (ID: ${event.resource.displayId})` : '';
-                  return `${event.resource.patientName}${idLabel} - Dr(a). ${event.resource.provider} (${statusLabel})`;
-                }}
-              />
+                  }}
+                  views={[Views.MONTH, Views.WORK_WEEK, Views.DAY, Views.AGENDA]}
+                  defaultView={Views.MONTH}
+                  style={{ height: '100%', minHeight: '600px' }}
+                  culture="es"
+                  messages={{
+                    next: "Sig.",
+                    previous: "Ant.",
+                    today: "Hoy",
+                    month: "Mes",
+                    week: "Semana (Lab.)",
+                    work_week: "Semana",
+                    day: "Día",
+                    agenda: "Agenda",
+                    date: "Fecha",
+                    time: "Hora",
+                    event: "Evento"
+                  }}
+                  onSelectEvent={() => {}}
+                  eventPropGetter={(event: any) => {
+                    const status = event.resource.status;
+                    const provider = event.resource.provider;
+                    
+                    let backgroundColor = getDocColor(provider);
+                    let opacity = 1;
+                    let border = '1px solid rgba(255,255,255,0.1)';
+
+                    if (status === 'Confirmed') {
+                      border = '1px solid rgba(255,255,255,0.5)';
+                    } else if (status === 'No-Show' || status === 'No-show') {
+                      backgroundColor = '#ef4444';
+                    } else if (status === 'Cancelled') {
+                      backgroundColor = '#94a3b8';
+                      opacity = 0.6;
+                    }
+                    
+                    return {
+                      style: {
+                        backgroundColor,
+                        opacity,
+                        border,
+                        borderRadius: '4px',
+                        fontSize: '11px',
+                        color: 'white',
+                        fontWeight: 500,
+                        boxShadow: '0 1px 3px rgba(0,0,0,0.15)',
+                        margin: '1px 0'
+                      }
+                    };
+                  }}
+                  tooltipAccessor={(event: any) => {
+                    const s = event.resource.status.toLowerCase();
+                    const statusLabel = t(`appointments.${s === 'no-show' ? 'no_show_label' : s}`, event.resource.status);
+                    const idLabel = event.resource.displayId ? ` (ID: ${event.resource.displayId})` : '';
+                    return `${event.resource.patientName}${idLabel} - Dr(a). ${event.resource.provider} (${statusLabel})`;
+                  }}
+                />
+              )}
             </div>
           </div>
         </TabsContent>

@@ -68,3 +68,100 @@ export function parseSheetToObjects(data: SpreadsheetData): any[] {
     return obj;
   });
 }
+
+/**
+ * Exports lists of patient records to Google Sheets as a backup.
+ */
+export async function exportPatientsToSpreadsheet(spreadsheetId: string, patients: any[]): Promise<void> {
+  const token = await getAccessToken();
+  if (!token) {
+    throw new Error('No authentication token available. Please sign in with Google first.');
+  }
+
+  // Headers matching standard clinical fields
+  const headers = [
+    'DOCUMENTO ID',
+    'NOMBRES Y APELLIDOS',
+    'HISTORIA CLINICA',
+    'ESTADO TRASPLANTE',
+    'GRUPO SANGUINEO RH',
+    'TELEFONO Y CONTACTOS',
+    'CORREO ELECTRONICO',
+    'DIRECCION',
+    'REGIMEN',
+    'ENTIDAD ASEGURADORA (EPS)',
+    'REGIONAL',
+    'FECHA NACIMIENTO (DOB)',
+    'EDAD',
+    'PESO (KG)',
+    'TALLA (CM)'
+  ];
+
+  const rows = patients.map(p => {
+    const bloodTypeCombined = p.bloodType ? `${p.bloodType}${p.rh || ''}` : '---';
+    const fullName = p.patientName || `${p.lastName || ''}, ${p.firstName || ''}`.trim() || '---';
+    return [
+      p.patientId || p.id || '---',
+      fullName,
+      p.mrn || '---',
+      p.transplantStatus || '---',
+      bloodTypeCombined,
+      p.phone || (p.phones && p.phones.join(', ')) || '---',
+      p.correo || '---',
+      p.direccion || '---',
+      p.regimen || '---',
+      p.insurer || '---',
+      p.regional || '---',
+      p.dob || '---',
+      p.age ? String(p.age) : '---',
+      p.weight ? String(p.weight) : '---',
+      p.height ? String(p.height) : '---'
+    ];
+  });
+
+  const values = [headers, ...rows];
+
+  // Try writing to specific tabs or fallback to default
+  const rangesToTry = [
+    "'Respaldo Pacientes'!A1:O3000",
+    "Respaldo_Pacientes!A1:O3000",
+    "Sheet1!A1:O3000",
+    "Hoja1!A1:O3000",
+    "A1:O3000" // Default range (first tab)
+  ];
+
+  let success = false;
+  let lastErrorMsg = '';
+
+  for (const range of rangesToTry) {
+    try {
+      const url = `https://sheets.googleapis.com/v4/spreadsheets/${spreadsheetId}/values/${encodeURIComponent(range)}?valueInputOption=USER_ENTERED`;
+      const response = await fetch(url, {
+        method: 'PUT',
+        headers: {
+          'Authorization': `Bearer ${token}`,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({
+          range,
+          majorDimension: 'ROWS',
+          values
+        })
+      });
+
+      if (response.ok) {
+        success = true;
+        break;
+      } else {
+        const errJson = await response.json().catch(() => ({}));
+        lastErrorMsg = errJson?.error?.message || `HTTP ${response.status}`;
+      }
+    } catch (err: any) {
+      lastErrorMsg = err.message || String(err);
+    }
+  }
+
+  if (!success) {
+    throw new Error(`Error al respaldar en Google Sheets: ${lastErrorMsg}`);
+  }
+}

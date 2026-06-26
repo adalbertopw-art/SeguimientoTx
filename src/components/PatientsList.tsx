@@ -1,7 +1,7 @@
 import { useState, useEffect, FormEvent } from "react";
 import { Link } from "react-router-dom";
 import { useTranslation } from "react-i18next";
-import { Plus, Search, Filter, Upload, FileSpreadsheet, Loader2, FileDown, Sparkles, Trash2 } from "lucide-react";
+import { Plus, Search, Filter, Upload, FileSpreadsheet, Loader2, FileDown, Sparkles, Trash2, FileText, Mic } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
@@ -43,6 +43,121 @@ export function PatientsList() {
   const [newPatientTransplantDate, setNewPatientTransplantDate] = useState("");
   const [regPhones, setRegPhones] = useState<string[]>([""]);
   const [calculatedAge, setCalculatedAge] = useState<number | string>("");
+
+  // Section 1: Demográficos & Información Personal
+  const [docType, setDocType] = useState("CC");
+  const [sex, setSex] = useState("M");
+  const [birthCountry, setBirthCountry] = useState("Colombia");
+  const [maritalStatus, setMaritalStatus] = useState("Soltero");
+  const [bloodType, setBloodType] = useState("O+");
+  const [vitalStatus, setVitalStatus] = useState("Vivo");
+
+  // Section 2: Contacto
+  const [phonePrefixCelular, setPhonePrefixCelular] = useState("+57");
+  const [phonePrefixFijo, setPhonePrefixFijo] = useState("+57");
+  const [residenceCountry, setResidenceCountry] = useState("Colombia");
+  const [residenceState, setResidenceState] = useState("Antioquia");
+  const [residenceCity, setResidenceCity] = useState("Medellín");
+  const [assignedClinic, setAssignedClinic] = useState("Sede Central");
+  const [residenceZone, setResidenceZone] = useState("Urbana");
+  const [habeasDataConsent, setHabeasDataConsent] = useState(true);
+
+  // Section 3: Seguridad Social & Afiliación
+  const [affiliateType, setAffiliateType] = useState("Cotizante");
+  const [ssgAffiliationType, setSsgAffiliationType] = useState("Régimen Contributivo");
+  const [educationLevel, setEducationLevel] = useState("Universitario");
+  const [ethnicGroup, setEthnicGroup] = useState("Sin pertenencia étnica");
+  const [populationGroup, setPopulationGroup] = useState("General");
+  const [disabilityType, setDisabilityType] = useState("Sin discapacidad");
+  const [eps, setEps] = useState("EPS Sura");
+  const [prepaidMedicine, setPrepaidMedicine] = useState("Ninguno");
+  const [careProgram, setCareProgram] = useState("Ninguno");
+  const [epsAffiliationDate, setEpsAffiliationDate] = useState("");
+  const [notesText, setNotesText] = useState("");
+  const [isListening, setIsListening] = useState(false);
+
+  // Section 4 & 5: Acudiente & Responsable
+  const [guardianRelationship, setGuardianRelationship] = useState("");
+  const [responsibleRelationship, setResponsibleRelationship] = useState("");
+  const [phonePrefixAcudiente, setPhonePrefixAcudiente] = useState("+57");
+  const [phonePrefixResponsable, setPhonePrefixResponsable] = useState("+57");
+  const [dialysis, setDialysis] = useState("Activo");
+
+  useEffect(() => {
+    if (newPatientStatus === "Trasplantado") {
+      setDialysis("No aplica");
+    } else {
+      setDialysis((prev) => (prev === "No aplica" ? "Activo" : prev));
+    }
+  }, [newPatientStatus]);
+
+  // States for speech-controlled & autocompleted fields
+  const [primerNombre, setPrimerNombre] = useState("");
+  const [segundoNombre, setSegundoNombre] = useState("");
+  const [primerApellido, setPrimerApellido] = useState("");
+  const [segundoApellido, setSegundoApellido] = useState("");
+  const [patientId, setPatientId] = useState("");
+  const [phoneCelular, setPhoneCelular] = useState("");
+  const [phoneFijo, setPhoneFijo] = useState("");
+  const [address, setAddress] = useState("");
+  const [alternativeAddress, setAlternativeAddress] = useState("");
+  const [email, setEmail] = useState("");
+  const [occupation, setOccupation] = useState("");
+  const [guardianName, setGuardianName] = useState("");
+  const [guardianPhone, setGuardianPhone] = useState("");
+  const [responsibleName, setResponsibleName] = useState("");
+  const [responsiblePhone, setResponsiblePhone] = useState("");
+  const [activeSpeechField, setActiveSpeechField] = useState<string | null>(null);
+
+  const startDictation = () => {
+    dictateField("generalNotes", setNotesText);
+  };
+
+  const dictateField = (fieldName: string, setter: (val: string | ((prev: string) => string)) => void) => {
+    const SpeechRecognition = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    if (!SpeechRecognition) {
+      alert("La API de dictado no está soportada en este navegador. Por favor use Google Chrome o Microsoft Edge.");
+      return;
+    }
+
+    if (activeSpeechField === fieldName) {
+      setActiveSpeechField(null);
+      return;
+    }
+
+    const recognition = new SpeechRecognition();
+    recognition.lang = "es-CO";
+    recognition.interimResults = false;
+    recognition.maxAlternatives = 1;
+
+    recognition.onstart = () => {
+      setIsListening(true);
+      setActiveSpeechField(fieldName);
+    };
+
+    recognition.onresult = (event: any) => {
+      const transcript = event.results[0][0].transcript;
+      if (fieldName === "generalNotes") {
+        setter((prev: any) => prev ? prev + "\n" + transcript : transcript);
+      } else {
+        const cleaned = transcript.trim().replace(/^\w/, (c: string) => c.toUpperCase());
+        setter(cleaned);
+      }
+    };
+
+    recognition.onerror = (e: any) => {
+      console.error(e);
+      setIsListening(false);
+      setActiveSpeechField(null);
+    };
+
+    recognition.onend = () => {
+      setIsListening(false);
+      setActiveSpeechField(null);
+    };
+
+    recognition.start();
+  };
 
   const calculateAgeFromDob = (dobString: string) => {
     if (!dobString) return "";
@@ -172,14 +287,33 @@ export function PatientsList() {
     setIsSubmitting(true);
     try {
       const formData = new FormData(e.target as HTMLFormElement);
-      const firstName = formData.get("firstName") as string;
-      const lastName = formData.get("lastName") as string;
+      const primerNombre = formData.get("primerNombre") as string || "";
+      const segundoNombre = formData.get("segundoNombre") as string || "";
+      const primerApellido = formData.get("primerApellido") as string || "";
+      const segundoApellido = formData.get("segundoApellido") as string || "";
+
+      // Compose unified names for list views
+      const firstName = `${primerNombre}${segundoNombre ? " " + segundoNombre : ""}`.trim();
+      const lastName = `${primerApellido}${segundoApellido ? " " + segundoApellido : ""}`.trim();
+      
       const dob = formData.get("dob") as string;
-      const dialysis = formData.get("dialysis") as string;
+      const dialysis = formData.get("dialysis") as string || "Activo";
       const docNum = formData.get("patientId") as string;
       
-      const phones = regPhones.filter(p => p.trim() !== "");
-      const primaryPhone = phones[0] || "";
+      const phoneCelular = formData.get("phoneCelular") as string || "";
+      const phoneFijo = formData.get("phoneFijo") as string || "";
+      const address = formData.get("address") as string || "";
+      const alternativeAddress = formData.get("alternativeAddress") as string || "";
+      const email = formData.get("email") as string || "";
+      
+      const guardianName = formData.get("guardianName") as string || "";
+      const guardianPhone = formData.get("guardianPhone") as string || "";
+      const responsibleName = formData.get("responsibleName") as string || "";
+      const responsiblePhone = formData.get("responsiblePhone") as string || "";
+      const occupation = formData.get("occupation") as string || "";
+
+      const phones = [phoneCelular, phoneFijo].filter(Boolean);
+      const primaryPhone = phoneCelular || phoneFijo || "";
 
       const status = newPatientStatus === "Trasplantado" ? "POST_TRANSPLANT_EARLY" : (newPatientStatus === "Activo" ? "ACTIVE_WAITLIST" : "PRE_TRANSPLANT_EVALUATION");
       
@@ -205,7 +339,50 @@ export function PatientsList() {
           transplantDate: newPatientStatus === "Trasplantado" ? newPatientTransplantDate : null,
           dialysis: effectiveDialysis,
           dialysisStatus: effectiveDialysis === "Activo",
-          age: calculatedAge
+          age: calculatedAge,
+          
+          primerNombre,
+          segundoNombre,
+          primerApellido,
+          segundoApellido,
+          docType,
+          birthCountry,
+          sex,
+          maritalStatus,
+          bloodType,
+          vitalStatus,
+          phoneCelular,
+          phoneFijo,
+          address,
+          alternativeAddress,
+          residenceCountry,
+          residenceState,
+          residenceCity,
+          assignedClinic,
+          residenceZone,
+          email,
+          habeasDataConsent,
+
+          affiliateType,
+          ssgAffiliationType,
+          educationLevel,
+          ethnicGroup,
+          populationGroup,
+          disabilityType,
+          occupation,
+          eps,
+          epsAffiliationDate,
+          prepaidMedicine,
+          careProgram,
+          generalNotes: notesText,
+
+          guardianName,
+          guardianPhone: guardianPhone ? `${phonePrefixAcudiente} ${guardianPhone}` : "",
+          guardianRelationship,
+
+          responsibleName,
+          responsiblePhone: responsiblePhone ? `${phonePrefixResponsable} ${responsiblePhone}` : "",
+          responsibleRelationship
         })
       });
 
@@ -215,18 +392,37 @@ export function PatientsList() {
         }
         throw new Error("Failed to register patient");
       }      
-      setSuccessMsg(t('patients.register_success'));
+      setSuccessMsg("Paciente creado y registrado con éxito con datos demográficos completos.");
       
       setTimeout(() => {
         setIsSubmitting(false);
         setQuickRegOpen(false);
         refreshPatients();
+        // Reset states
         setNewPatientStatus("Evaluación");
+        setDialysis("Activo");
         setNewPatientTransplantDate("");
-        setTimeout(() => setSuccessMsg(""), 3000);
+        setNotesText("");
+        setPrimerNombre("");
+        setSegundoNombre("");
+        setPrimerApellido("");
+        setSegundoApellido("");
+        setPatientId("");
+        setPhoneCelular("");
+        setPhoneFijo("");
+        setAddress("");
+        setAlternativeAddress("");
+        setEmail("");
+        setOccupation("");
+        setGuardianName("");
+        setGuardianPhone("");
+        setResponsibleName("");
+        setResponsiblePhone("");
+        setTimeout(() => setSuccessMsg(""), 4000);
       }, 500);
-    } catch (err) {
+    } catch (err: any) {
       console.error(err);
+      alert(err.message || "Error al registrar el paciente.");
       setIsSubmitting(false);
     }
   };
@@ -348,175 +544,1065 @@ export function PatientsList() {
                 </Button>
               }
             />
-            <DialogContent className="sm:max-w-[560px] max-h-[92vh] flex flex-col overflow-hidden shadow-2xl duration-200">
+            <DialogContent className="lg:max-w-[1000px] md:max-w-[900px] sm:max-w-[850px] max-h-[94vh] flex flex-col overflow-hidden shadow-2xl duration-200">
               <form onSubmit={handleQuickRegister} className="flex flex-col flex-1 overflow-hidden">
                 <DialogHeader className="p-6 pb-2 border-b">
-                  <DialogTitle className="text-xl font-bold">{t('patients.intake_title')}</DialogTitle>
+                  <DialogTitle className="text-xl font-bold uppercase tracking-wide text-slate-800">Crear Paciente</DialogTitle>
                   <DialogDescription>
-                    {t('patients.intake_desc')}
+                    Ingrese todos los datos demográficos, de contacto y afiliación del paciente. Los campos marcados con <span className="text-red-500 font-bold">*</span> son requeridos.
                   </DialogDescription>
                 </DialogHeader>
-                <div className="flex-1 overflow-y-auto p-6 space-y-4">
+                
+                <div className="flex-1 overflow-y-auto p-6 space-y-8 bg-slate-50/10">
                   {/* Transplant Phase / Module Selection */}
-                  <div className="space-y-2 bg-indigo-50/45 p-3.5 rounded-lg border border-indigo-100">
+                  <div className="space-y-3 bg-indigo-50/40 p-4 rounded-lg border border-indigo-100">
                     <Label className="text-indigo-950 font-bold flex items-center gap-1.5 text-xs uppercase tracking-wider">
                       <Sparkles className="h-3.5 w-3.5 text-indigo-500 animate-pulse" />
-                      Estado Inicial del Paciente
+                      Estado o Cohorte Clínico Inicial <span className="text-red-500">*</span>
                     </Label>
-                    <Select value={newPatientStatus} onValueChange={setNewPatientStatus}>
-                      <SelectTrigger className="bg-white border-indigo-200 text-xs h-9">
-                        <SelectValue placeholder="Evaluación" />
-                      </SelectTrigger>
-                      <SelectContent>
-                        <SelectItem value="Evaluación">Evaluación (Iniciar Estudio Pretrasplante)</SelectItem>
-                        <SelectItem value="Activo">Activo (En Lista de Espera)</SelectItem>
-                        <SelectItem value="Trasplantado">Trasplantado (Seguimiento Post-Trasplante)</SelectItem>
-                      </SelectContent>
-                    </Select>
-                    <p className="text-[10px] text-indigo-700/80 leading-relaxed">
-                      Determinará si el paciente comienza en evaluación de estudios, ingresa directamente a lista activa, o se inicia su seguimiento en la consulta post-trasplante.
-                    </p>
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
+                      <label className={`flex items-start gap-3 p-3 bg-white border rounded-lg cursor-pointer transition-all duration-200 hover:border-indigo-400 ${newPatientStatus === "Evaluación" ? "border-indigo-500 ring-2 ring-indigo-500/20 shadow-sm" : "border-slate-200"}`}>
+                        <div className="relative flex items-center justify-center mt-1">
+                          <input 
+                            type="radio" 
+                            name="newPatientStatus" 
+                            value="Evaluación" 
+                            checked={newPatientStatus === "Evaluación"}
+                            onChange={() => setNewPatientStatus("Evaluación")}
+                            className="sr-only"
+                          />
+                          <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center transition-colors ${newPatientStatus === "Evaluación" ? "border-indigo-600 bg-white" : "border-slate-300"}`}>
+                            {newPatientStatus === "Evaluación" && <div className="h-2 w-2 rounded-full bg-indigo-600 animate-scale-in" />}
+                          </div>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-xs text-slate-800">Evaluación</span>
+                          <span className="text-[10px] text-muted-foreground mt-0.5">Estudio Pretrasplante / Candidato</span>
+                        </div>
+                      </label>
+
+                      <label className={`flex items-start gap-3 p-3 bg-white border rounded-lg cursor-pointer transition-all duration-200 hover:border-indigo-400 ${newPatientStatus === "Activo" ? "border-indigo-500 ring-2 ring-indigo-500/20 shadow-sm" : "border-slate-200"}`}>
+                        <div className="relative flex items-center justify-center mt-1">
+                          <input 
+                            type="radio" 
+                            name="newPatientStatus" 
+                            value="Activo" 
+                            checked={newPatientStatus === "Activo"}
+                            onChange={() => setNewPatientStatus("Activo")}
+                            className="sr-only"
+                          />
+                          <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center transition-colors ${newPatientStatus === "Activo" ? "border-indigo-600 bg-white" : "border-slate-300"}`}>
+                            {newPatientStatus === "Activo" && <div className="h-2 w-2 rounded-full bg-indigo-600 animate-scale-in" />}
+                          </div>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-xs text-slate-800">Activo</span>
+                          <span className="text-[10px] text-muted-foreground mt-0.5">Lista de Espera Nacional</span>
+                        </div>
+                      </label>
+
+                      <label className={`flex items-start gap-3 p-3 bg-white border rounded-lg cursor-pointer transition-all duration-200 hover:border-indigo-400 ${newPatientStatus === "Trasplantado" ? "border-indigo-500 ring-2 ring-indigo-500/20 shadow-sm" : "border-slate-200"}`}>
+                        <div className="relative flex items-center justify-center mt-1">
+                          <input 
+                            type="radio" 
+                            name="newPatientStatus" 
+                            value="Trasplantado" 
+                            checked={newPatientStatus === "Trasplantado"}
+                            onChange={() => setNewPatientStatus("Trasplantado")}
+                            className="sr-only"
+                          />
+                          <div className={`h-4.5 w-4.5 rounded-full border flex items-center justify-center transition-colors ${newPatientStatus === "Trasplantado" ? "border-indigo-600 bg-white" : "border-slate-300"}`}>
+                            {newPatientStatus === "Trasplantado" && <div className="h-2 w-2 rounded-full bg-indigo-600 animate-scale-in" />}
+                          </div>
+                        </div>
+                        <div className="flex flex-col">
+                          <span className="font-semibold text-xs text-slate-800">Trasplantado</span>
+                          <span className="text-[10px] text-muted-foreground mt-0.5">Seguimiento Post-Trasplante</span>
+                        </div>
+                      </label>
+                    </div>
+                    {newPatientStatus === "Trasplantado" && (
+                      <div className="space-y-1.5 bg-emerald-50/20 p-3 rounded border border-emerald-100 mt-2 animate-in fade-in duration-200">
+                        <Label className="text-emerald-950 font-bold text-xs uppercase tracking-wider">Fecha de Trasplante <span className="text-red-500">*</span></Label>
+                        <Input 
+                          type="date" 
+                          className="bg-white h-10 border-emerald-200" 
+                          value={newPatientTransplantDate} 
+                          onChange={e => setNewPatientTransplantDate(e.target.value)} 
+                          required={newPatientStatus === "Trasplantado"}
+                        />
+                      </div>
+                    )}
                   </div>
 
-                  {newPatientStatus === "Trasplantado" && (
-                    <div className="space-y-2 bg-emerald-50/20 p-3.5 rounded-lg border border-emerald-100 animate-in fade-in duration-200">
-                      <Label className="text-emerald-950 font-bold text-xs uppercase tracking-wider">Fecha de Trasplante</Label>
-                      <Input 
-                        type="date" 
-                        className="bg-white h-9" 
-                        value={newPatientTransplantDate} 
-                        onChange={e => setNewPatientTransplantDate(e.target.value)} 
-                        required={newPatientStatus === "Trasplantado"}
-                      />
-                      <p className="text-[10px] text-emerald-600">
-                        Indispensable para calcular correctamente los intervalos de tiempo en el control y la evolución clínica post-quirúrgica.
-                      </p>
+                  {/* SECTION 1: INFORMACIÓN PERSONAL */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 border-b pb-1">Información personal</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="primerNombre" className="text-xs font-semibold text-slate-700">Primer nombre <span className="text-red-500">*</span></Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'primerNombre' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('primerNombre', setPrimerNombre)}
+                            title="Dictar primer nombre"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="primerNombre" 
+                          id="primerNombre" 
+                          value={primerNombre}
+                          onChange={e => setPrimerNombre(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Primer nombre" 
+                          required 
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="segundoNombre" className="text-xs font-semibold text-slate-700">Segundo nombre (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'segundoNombre' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('segundoNombre', setSegundoNombre)}
+                            title="Dictar segundo nombre"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="segundoNombre" 
+                          id="segundoNombre" 
+                          value={segundoNombre}
+                          onChange={e => setSegundoNombre(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Segundo nombre" 
+                        />
+                      </div>
                     </div>
-                  )}
 
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="doc_type" className="text-xs font-semibold">{t('patients.doc_type')}</Label>
-                      <Select defaultValue="ID">
-                        <SelectTrigger className="h-9">
-                          <SelectValue placeholder={t('common.select')} />
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="primerApellido" className="text-xs font-semibold text-slate-700">Primer apellido <span className="text-red-500">*</span></Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'primerApellido' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('primerApellido', setPrimerApellido)}
+                            title="Dictar primer apellido"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="primerApellido" 
+                          id="primerApellido" 
+                          value={primerApellido}
+                          onChange={e => setPrimerApellido(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Primer apellido" 
+                          required 
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="segundoApellido" className="text-xs font-semibold text-slate-700">Segundo apellido (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'segundoApellido' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('segundoApellido', setSegundoApellido)}
+                            title="Dictar segundo apellido"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="segundoApellido" 
+                          id="segundoApellido" 
+                          value={segundoApellido}
+                          onChange={e => setSegundoApellido(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Segundo apellido" 
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Tipo de doc <span className="text-red-500">*</span></Label>
+                        <Select value={docType} onValueChange={setDocType}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="CC">Cédula de Ciudadanía (CC)</SelectItem>
+                            <SelectItem value="TI">Tarjeta de Identidad (TI)</SelectItem>
+                            <SelectItem value="CE">Cédula de Extranjería (CE)</SelectItem>
+                            <SelectItem value="PA">Pasaporte (PA)</SelectItem>
+                            <SelectItem value="RC">Registro Civil (RC)</SelectItem>
+                            <SelectItem value="PEP">Permiso Especial (PEP)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="patientId" className="text-xs font-semibold text-slate-700">Número de identificación <span className="text-red-500">*</span></Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'patientId' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('patientId', setPatientId)}
+                            title="Dictar número de identificación"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="patientId" 
+                          id="patientId" 
+                          value={patientId}
+                          onChange={e => setPatientId(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Número de identificación" 
+                          required 
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="dob" className="text-xs font-semibold text-slate-700">Fecha de nacimiento <span className="text-red-500">*</span></Label>
+                        <Input 
+                          name="dob" 
+                          id="dob" 
+                          type="date" 
+                          className="h-10 bg-white" 
+                          required 
+                          onChange={(e) => {
+                            const age = calculateAgeFromDob(e.target.value);
+                            setCalculatedAge(age);
+                          }}
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Género <span className="text-red-500">*</span></Label>
+                        <Select value={sex} onValueChange={setSex}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="M">Masculino</SelectItem>
+                            <SelectItem value="F">Femenino</SelectItem>
+                            <SelectItem value="Otro">Otro / Intersexual</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">País de nacimiento <span className="text-red-500">*</span></Label>
+                        <Select value={birthCountry} onValueChange={setBirthCountry}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Colombia">Colombia</SelectItem>
+                            <SelectItem value="Venezuela">Venezuela</SelectItem>
+                            <SelectItem value="Ecuador">Ecuador</SelectItem>
+                            <SelectItem value="España">España</SelectItem>
+                            <SelectItem value="Estados Unidos">Estados Unidos</SelectItem>
+                            <SelectItem value="Otro">Otro país</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Estado civil (Opcional)</Label>
+                        <Select value={maritalStatus} onValueChange={setMaritalStatus}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Soltero">Soltero/a</SelectItem>
+                            <SelectItem value="Casado">Casado/a</SelectItem>
+                            <SelectItem value="Divorciado">Divorciado/a</SelectItem>
+                            <SelectItem value="Viudo">Viudo/a</SelectItem>
+                            <SelectItem value="UnionLibre">Unión Libre</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Tipo de sangre (Opcional)</Label>
+                        <Select value={bloodType} onValueChange={setBloodType}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="O+">O Positivo (O+)</SelectItem>
+                            <SelectItem value="O-">O Negativo (O-)</SelectItem>
+                            <SelectItem value="A+">A Positivo (A+)</SelectItem>
+                            <SelectItem value="A-">A Negativo (A-)</SelectItem>
+                            <SelectItem value="B+">B Positivo (B+)</SelectItem>
+                            <SelectItem value="B-">B Negativo (B-)</SelectItem>
+                            <SelectItem value="AB+">AB Positivo (AB+)</SelectItem>
+                            <SelectItem value="AB-">AB Negativo (AB-)</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+
+                  </div>
+
+                  {/* SECTION 2: INFORMACIÓN DE CONTACTO */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 border-b pb-1">Información de contacto</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="phoneCelular" className="text-xs font-semibold text-slate-700">Número de celular (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'phoneCelular' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('phoneCelular', setPhoneCelular)}
+                            title="Dictar celular"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Select value={phonePrefixCelular} onValueChange={setPhonePrefixCelular}>
+                            <SelectTrigger className="w-[110px] h-10 bg-white">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="+57">🇨🇴 (+57)</SelectItem>
+                              <SelectItem value="+58">🇻🇪 (+58)</SelectItem>
+                              <SelectItem value="+1">🇺🇸 (+1)</SelectItem>
+                              <SelectItem value="+34">🇪🇸 (+34)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Input 
+                            name="phoneCelular" 
+                            id="phoneCelular" 
+                            value={phoneCelular}
+                            onChange={e => setPhoneCelular(e.target.value)}
+                            className="h-10 bg-white flex-1" 
+                            placeholder="Número de celular" 
+                          />
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="phoneFijo" className="text-xs font-semibold text-slate-700">Número de teléfono fijo (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'phoneFijo' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('phoneFijo', setPhoneFijo)}
+                            title="Dictar teléfono fijo"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Select value={phonePrefixFijo} onValueChange={setPhonePrefixFijo}>
+                            <SelectTrigger className="w-[110px] h-10 bg-white">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="+57">🇨🇴 (+57)</SelectItem>
+                              <SelectItem value="+1">🇺🇸 (+1)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Input 
+                            name="phoneFijo" 
+                            id="phoneFijo" 
+                            value={phoneFijo}
+                            onChange={e => setPhoneFijo(e.target.value)}
+                            className="h-10 bg-white flex-1" 
+                            placeholder="Número de teléfono fijo" 
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="address" className="text-xs font-semibold text-slate-700">Dirección de residencia (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'address' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('address', setAddress)}
+                            title="Dictar dirección"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="address" 
+                          id="address" 
+                          value={address}
+                          onChange={e => setAddress(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Dirección principal" 
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="alternativeAddress" className="text-xs font-semibold text-slate-700">Dirección secundaria de residencia (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'alternativeAddress' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('alternativeAddress', setAlternativeAddress)}
+                            title="Dictar dirección alterna"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="alternativeAddress" 
+                          id="alternativeAddress" 
+                          value={alternativeAddress}
+                          onChange={e => setAlternativeAddress(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Dirección alterna" 
+                        />
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">País de residencia <span className="text-red-500">*</span></Label>
+                        <Select value={residenceCountry} onValueChange={setResidenceCountry}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Colombia">Colombia</SelectItem>
+                            <SelectItem value="Venezuela">Venezuela</SelectItem>
+                            <SelectItem value="Ecuador">Ecuador</SelectItem>
+                            <SelectItem value="Otro">Otro país</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="residenceState" className="text-xs font-semibold text-slate-700">Departamento de residencia <span className="text-red-500">*</span></Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'residenceState' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('residenceState', setResidenceState)}
+                            title="Dictar departamento"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="residenceState" 
+                          id="residenceState" 
+                          value={residenceState} 
+                          onChange={e => setResidenceState(e.target.value)}
+                          className="h-10 bg-white" 
+                          required 
+                          placeholder="Ej: Antioquia" 
+                        />
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {["Antioquia", "Cundinamarca", "Valle del Cauca", "Atlántico", "Santander"].map((dept) => (
+                            <Badge
+                              key={dept}
+                              variant="outline"
+                              className="text-[9.5px] bg-slate-50 border-slate-200 text-slate-600 cursor-pointer hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition-all font-medium py-0.5 px-1.5"
+                              onClick={() => setResidenceState(dept)}
+                            >
+                              {dept}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="residenceCity" className="text-xs font-semibold text-slate-700">Ciudad de residencia <span className="text-red-500">*</span></Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'residenceCity' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('residenceCity', setResidenceCity)}
+                            title="Dictar ciudad"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="residenceCity" 
+                          id="residenceCity" 
+                          value={residenceCity} 
+                          onChange={e => setResidenceCity(e.target.value)}
+                          className="h-10 bg-white" 
+                          required 
+                          placeholder="Ej: Medellín" 
+                        />
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {["Medellín", "Bogotá", "Cali", "Barranquilla", "Bucaramanga"].map((city) => (
+                            <Badge
+                              key={city}
+                              variant="outline"
+                              className="text-[9.5px] bg-slate-50 border-slate-200 text-slate-600 cursor-pointer hover:bg-slate-50 hover:text-indigo-600 hover:border-indigo-200 transition-all font-medium py-0.5 px-1.5"
+                              onClick={() => setResidenceCity(city)}
+                            >
+                              {city}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Zona de residencia <span className="text-red-500">*</span></Label>
+                        <Select value={residenceZone} onValueChange={setResidenceZone}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione zona..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Urbana">Urbana</SelectItem>
+                            <SelectItem value="Rural">Rural</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="email" className="text-xs font-semibold text-slate-700">Correo electrónico (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'email' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('email', setEmail)}
+                            title="Dictar correo electrónico"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          type="email" 
+                          name="email" 
+                          id="email" 
+                          value={email}
+                          onChange={e => setEmail(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="hello@example.com" 
+                        />
+                      </div>
+                    </div>
+
+                    <div className="flex items-start gap-2 pt-2">
+                      <input 
+                        type="checkbox" 
+                        id="habeasDataConsent" 
+                        name="habeasDataConsent" 
+                        checked={habeasDataConsent} 
+                        onChange={(e) => setHabeasDataConsent(e.target.checked)}
+                        className="mt-1 h-4 w-4 rounded border-slate-350 text-indigo-600 focus:ring-indigo-500"
+                      />
+                      <label htmlFor="habeasDataConsent" className="text-xs leading-relaxed text-slate-600 font-medium cursor-pointer">
+                        El paciente autoriza recibir comunicaciones y tratamiento de datos personales conforme a la política vigente (<span className="font-bold underline text-indigo-700">Habeas Data - Ley 1581</span>).
+                      </label>
+                    </div>
+                  </div>
+
+                  {/* SECTION 3: SEGURIDAD SOCIAL Y AFILIACIÓN */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 border-b pb-1">Seguridad social y afiliación</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Tipo de afiliado <span className="text-red-500">*</span></Label>
+                        <Select value={affiliateType} onValueChange={setAffiliateType}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Cotizante">Cotizante</SelectItem>
+                            <SelectItem value="Beneficiario">Beneficiario</SelectItem>
+                            <SelectItem value="Adicional">Adicional</SelectItem>
+                            <SelectItem value="Cabeza de Familia">Cabeza de Familia</SelectItem>
+                            <SelectItem value="No aplica">No aplica</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Tipo de afiliación SSG <span className="text-red-500">*</span></Label>
+                        <Select value={ssgAffiliationType} onValueChange={setSsgAffiliationType}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Régimen Contributivo">Régimen Contributivo</SelectItem>
+                            <SelectItem value="Régimen Subsidiado">Régimen Subsidiado</SelectItem>
+                            <SelectItem value="Régimen Especial">Régimen Especial</SelectItem>
+                            <SelectItem value="Régimen de Excepción">Régimen de Excepción</SelectItem>
+                            <SelectItem value="Particular">Particular / Prepago</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Nivel de educación (Opcional)</Label>
+                        <Select value={educationLevel} onValueChange={setEducationLevel}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Ninguno">Ninguno</SelectItem>
+                            <SelectItem value="Primaria">Primaria completa/incompleta</SelectItem>
+                            <SelectItem value="Secundaria">Secundaria / Bachillerato</SelectItem>
+                            <SelectItem value="Técnico/Tecnólogo">Educación Técnica / Tecnológica</SelectItem>
+                            <SelectItem value="Universitario">Universitario</SelectItem>
+                            <SelectItem value="Posgrado">Posgrado / Maestría / Doctorado</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Grupo étnico <span className="text-red-500">*</span></Label>
+                        <Select value={ethnicGroup} onValueChange={setEthnicGroup}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Sin pertenencia étnica">Sin pertenencia étnica</SelectItem>
+                            <SelectItem value="Indígena">Indígena</SelectItem>
+                            <SelectItem value="Afrocolombiano">Afrocolombiano / Mulato / Afrodescendiente</SelectItem>
+                            <SelectItem value="Raizal de San Andrés">Raizal del Archipiélago</SelectItem>
+                            <SelectItem value="Palenquero">Palenquero de San Basilio</SelectItem>
+                            <SelectItem value="Rom / Gitano">Rom / Gitano</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Grupo poblacional <span className="text-red-500">*</span></Label>
+                        <Select value={populationGroup} onValueChange={setPopulationGroup}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="General">Población General / Ninguno</SelectItem>
+                            <SelectItem value="Víctima del Conflicto">Víctima del Conflicto Armado</SelectItem>
+                            <SelectItem value="Desplazado">Desplazado forzoso</SelectItem>
+                            <SelectItem value="Adulto Mayor">Adulto Mayor</SelectItem>
+                            <SelectItem value="Población Infantil - ICBF">Población Infantil a cargo del ICBF</SelectItem>
+                            <SelectItem value="Madre Cabeza de Hogar">Madre Cabeza de Hogar</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Tipo de discapacidad <span className="text-red-500">*</span></Label>
+                        <Select value={disabilityType} onValueChange={setDisabilityType}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Sin discapacidad">Sin discapacidad</SelectItem>
+                            <SelectItem value="Física">Discapacidad Física Motor</SelectItem>
+                            <SelectItem value="Visual">Discapacidad Visual</SelectItem>
+                            <SelectItem value="Auditiva">Discapacidad Auditiva</SelectItem>
+                            <SelectItem value="Mental / Cognitiva">Discapacidad Mental / Cognitiva</SelectItem>
+                            <SelectItem value="Múltiple">Discapacidad Múltiple</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="occupation" className="text-xs font-semibold text-slate-700">Ocupación (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'occupation' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('occupation', setOccupation)}
+                            title="Dictar ocupación"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="occupation" 
+                          id="occupation" 
+                          value={occupation}
+                          onChange={e => setOccupation(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Ej: Empleado, Pensionado, Independiente" 
+                        />
+                        <div className="flex flex-wrap gap-1 mt-1">
+                          {["Pensionado/a", "Independiente", "Empleado/a", "Hogar", "Estudiante", "Sin ocupación"].map((occ) => (
+                            <Badge
+                              key={occ}
+                              variant="outline"
+                              className="text-[9.5px] bg-slate-50 border-slate-200 text-slate-600 cursor-pointer hover:bg-indigo-50 hover:text-indigo-600 hover:border-indigo-200 transition-all font-medium py-0.5 px-1.5"
+                              onClick={() => setOccupation(occ)}
+                            >
+                              {occ}
+                            </Badge>
+                          ))}
+                        </div>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Entidad Administradora de Salud (EPS) <span className="text-red-500">*</span></Label>
+                        <Select value={eps} onValueChange={setEps}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="EPS Sura">EPS Sura</SelectItem>
+                            <SelectItem value="Nueva EPS">Nueva EPS</SelectItem>
+                            <SelectItem value="Sanitas">EPS Sanitas</SelectItem>
+                            <SelectItem value="Compensar">Compensar EPS</SelectItem>
+                            <SelectItem value="Salud Total">Salud Total EPS</SelectItem>
+                            <SelectItem value="Coosalud">Coosalud EPS</SelectItem>
+                            <SelectItem value="Savia Salud">Savia Salud EPS</SelectItem>
+                            <SelectItem value="Aliansalud">Aliansalud EPS</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+                      <div className="space-y-1.5">
+                        <Label htmlFor="epsAffiliationDate" className="text-xs font-semibold text-slate-700">Fecha afiliación a EPS <span className="text-red-500">*</span></Label>
+                        <Input 
+                          type="date" 
+                          name="epsAffiliationDate" 
+                          id="epsAffiliationDate" 
+                          className="h-10 bg-white" 
+                          value={epsAffiliationDate} 
+                          onChange={(e) => setEpsAffiliationDate(e.target.value)}
+                          required 
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Medicina Prepagada (Opcional)</Label>
+                        <Select value={prepaidMedicine} onValueChange={setPrepaidMedicine}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Ninguno">Ninguno / No aplica</SelectItem>
+                            <SelectItem value="Sura MP">Sura Medicina Prepagada</SelectItem>
+                            <SelectItem value="Coomeva MP">Coomeva Medicina Prepagada</SelectItem>
+                            <SelectItem value="Colmédica">Colmédica MP</SelectItem>
+                            <SelectItem value="Medisanitas">Medisanitas</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                      <div className="space-y-1.5">
+                        <Label className="text-xs font-semibold text-slate-700">Programa de atención (Opcional)</Label>
+                        <Select value={careProgram} onValueChange={setCareProgram}>
+                          <SelectTrigger className="h-10 bg-white">
+                            <SelectValue placeholder="Seleccione..." />
+                          </SelectTrigger>
+                          <SelectContent>
+                            <SelectItem value="Ninguno">Ninguno</SelectItem>
+                            <SelectItem value="Nefroprotección">Programa Nefroprotección</SelectItem>
+                            <SelectItem value="Estudio Pretrasplante">Programa Pre-Trasplante</SelectItem>
+                            <SelectItem value="Post-Trasplante">Programa Control Post-Trasplante</SelectItem>
+                          </SelectContent>
+                        </Select>
+                      </div>
+                    </div>
+
+                    <div className="space-y-2 pt-2">
+                      <Label htmlFor="generalNotes" className="text-xs font-semibold text-slate-700">Notas generales (Opcional)</Label>
+                      <textarea 
+                        id="generalNotes" 
+                        name="generalNotes"
+                        className="w-full min-h-[120px] max-h-[220px] p-3 rounded-md border border-input bg-white text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring" 
+                        placeholder="Escribe las notas generales, observaciones iniciales o indicaciones del paciente..." 
+                        value={notesText}
+                        onChange={(e) => setNotesText(e.target.value)}
+                        maxLength={3000}
+                      />
+                      <div className="text-[10px] text-right text-slate-400">
+                        {notesText.length} / 3000 caracteres
+                      </div>
+                      
+                      {/* Interaction Controls */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 p-2 bg-slate-100 rounded-md border border-slate-200 mt-1">
+                        <div className="flex gap-1.5">
+                          <Button 
+                            type="button" 
+                            variant="outline" 
+                            size="xs" 
+                            className="text-[11px] h-7 bg-white text-slate-700 border-slate-200 hover:bg-slate-50"
+                            onClick={() => {
+                              const templates = [
+                                "Ingreso a evaluación pretrasplante renal. Hemodinámicamente estable, etiología de ERC secundaria a nefropatía diabética tipo 2.",
+                                "Paciente activo en lista de espera nacional. Protocolo de vacunas de hepatitis B y neumococo al día.",
+                                "Trasplantado renal reciente. Control de niveles de tacrolimus sérico estables. Injerto funcionante.",
+                                "Revisión mensual de nefroprotección. Diuresis conservada, filtrado glomerular estable."
+                              ];
+                              const choice = templates[Math.floor(Math.random() * templates.length)];
+                              setNotesText(p => p ? p + "\n" + choice : choice);
+                            }}
+                          >
+                            <FileText className="h-3 w-3 mr-1 text-indigo-500" />
+                            Textos predeterminados
+                          </Button>
+                          <Button 
+                            type="button" 
+                            variant="outline" 
+                            size="xs" 
+                            className="text-[11px] h-7 bg-white text-red-650 border-slate-200 hover:bg-red-50"
+                            onClick={() => setNotesText("")}
+                          >
+                            Borrar
+                          </Button>
+                        </div>
+
+                        <Button 
+                          type="button" 
+                          variant={isListening ? "destructive" : "outline"} 
+                          size="xs" 
+                          className={`text-[11px] h-7 font-semibold ${isListening ? "animate-pulse" : "bg-white text-slate-700 border-slate-200"}`}
+                          onClick={startDictation}
+                        >
+                          {isListening ? (
+                            <>
+                              <Mic className="h-3.5 w-3.5 mr-1 text-white animate-spin" />
+                              Escuchando... deténgase
+                            </>
+                          ) : (
+                            <>
+                              <Mic className="h-3.5 w-3.5 mr-1 text-teal-600" />
+                              Iniciar dictado
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* SECTION 4: ACUDIENTE */}
+                  <div className="space-y-4">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 border-b pb-1">Acudiente</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="guardianName" className="text-xs font-semibold text-slate-700">Nombre del acudiente (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'guardianName' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('guardianName', setGuardianName)}
+                            title="Dictar nombre del acudiente"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="guardianName" 
+                          id="guardianName" 
+                          value={guardianName}
+                          onChange={e => setGuardianName(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Nombre completo" 
+                        />
+                      </div>
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="guardianPhone" className="text-xs font-semibold text-slate-700">Número del acudiente (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'guardianPhone' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('guardianPhone', setGuardianPhone)}
+                            title="Dictar teléfono del acudiente"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Select value={phonePrefixAcudiente} onValueChange={setPhonePrefixAcudiente}>
+                            <SelectTrigger className="w-[100px] h-10 bg-white">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="+57">🇨🇴 (+57)</SelectItem>
+                              <SelectItem value="+58">🇻🇪 (+58)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Input 
+                            name="guardianPhone" 
+                            id="guardianPhone" 
+                            value={guardianPhone}
+                            onChange={e => setGuardianPhone(e.target.value)}
+                            className="h-10 bg-white flex-1" 
+                            placeholder="Celular" 
+                          />
+                        </div>
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-semibold text-slate-700">Parentesco del acudiente (Opcional)</Label>
+                      <Select value={guardianRelationship} onValueChange={setGuardianRelationship}>
+                        <SelectTrigger className="h-10 bg-white">
+                          <SelectValue placeholder="Seleccione parentesco..." />
                         </SelectTrigger>
                         <SelectContent>
-                          <SelectItem value="ID">{t('patients.national_id')}</SelectItem>
-                          <SelectItem value="PASSPORT">{t('patients.passport')}</SelectItem>
+                          <SelectItem value="Padre/Madre">Padre / Madre</SelectItem>
+                          <SelectItem value="Hijo/a">Hijo / Hija</SelectItem>
+                          <SelectItem value="Cónyuge">Cónyuge / Pareja</SelectItem>
+                          <SelectItem value="Hermano/a">Hermano / Hermana</SelectItem>
+                          <SelectItem value="Tío/a">Tío / Tía</SelectItem>
+                          <SelectItem value="Otro">Otro familiar / Tutor legal</SelectItem>
                         </SelectContent>
                       </Select>
                     </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="doc_num" className="text-xs font-semibold">{t('patients.doc_num')}</Label>
-                      <Input name="patientId" id="doc_num" className="h-9" placeholder="123456789" required />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="firstName" className="text-xs font-semibold">{t('patients.firstName')}</Label>
-                      <Input name="firstName" id="firstName" className="h-9" placeholder="Maria" required />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="lastName" className="text-xs font-semibold">{t('patients.lastName')}</Label>
-                      <Input name="lastName" id="lastName" className="h-9" placeholder="Gonzales" required />
-                    </div>
-                  </div>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="space-y-2">
-                      <Label htmlFor="dob" className="text-xs font-semibold">{t('patients.dob')}</Label>
-                      <Input 
-                        name="dob" 
-                        id="dob" 
-                        type="date" 
-                        className="h-9" 
-                        required 
-                        onChange={(e) => {
-                          const age = calculateAgeFromDob(e.target.value);
-                          setCalculatedAge(age);
-                        }}
-                      />
-                    </div>
-                    <div className="space-y-2">
-                      <Label htmlFor="age" className="text-xs font-semibold">{t('patients.age')}</Label>
-                      <Input 
-                        name="age" 
-                        id="age" 
-                        type="number" 
-                        className="h-9 bg-slate-50 cursor-not-allowed font-bold" 
-                        value={calculatedAge}
-                        readOnly
-                      />
-                    </div>
                   </div>
 
-                  <div className="space-y-2">
-                    <div className="flex items-center justify-between">
-                      <Label className="text-xs font-semibold">{t('patients.phones') || "Teléfonos"}</Label>
-                        <Button 
-                          type="button" 
-                          variant="ghost" 
-                          size="sm" 
-                          className="h-6 w-6 p-0 text-primary"
-                          onClick={() => setRegPhones([...regPhones, ""])}
-                        >
-                          <Plus className="h-3 w-3" />
-                        </Button>
+                  {/* SECTION 5: RESPONSABLE */}
+                  <div className="space-y-4 pt-1">
+                    <h3 className="text-sm font-bold uppercase tracking-wider text-slate-900 border-b pb-1">Responsable</h3>
+                    
+                    <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="responsibleName" className="text-xs font-semibold text-slate-700">Nombre del responsable (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'responsibleName' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('responsibleName', setResponsibleName)}
+                            title="Dictar nombre del responsable"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <Input 
+                          name="responsibleName" 
+                          id="responsibleName" 
+                          value={responsibleName}
+                          onChange={e => setResponsibleName(e.target.value)}
+                          className="h-10 bg-white" 
+                          placeholder="Nombre completo" 
+                        />
                       </div>
-                      <div className="space-y-2 max-h-[120px] overflow-y-auto pr-1">
-                        {regPhones.map((phone, idx) => (
-                          <div key={idx} className="flex gap-2">
-                            <Input 
-                              type="tel" 
-                              className="h-8 text-xs" 
-                              placeholder={idx === 0 ? "+57 300 000 0000" : "Otro número"} 
-                              value={phone}
-                              onChange={(e) => {
-                                const newPhones = [...regPhones];
-                                newPhones[idx] = e.target.value;
-                                setRegPhones(newPhones);
-                              }}
-                              required={idx === 0}
-                            />
-                            {idx > 0 && (
-                              <Button 
-                                type="button" 
-                                variant="ghost" 
-                                size="sm" 
-                                className="h-8 w-8 p-0 text-destructive"
-                                onClick={() => setRegPhones(regPhones.filter((_, i) => i !== idx))}
-                              >
-                                <Trash2 className="h-3 w-3" />
-                              </Button>
-                            )}
-                          </div>
-                        ))}
+                      <div className="space-y-1.5">
+                        <div className="flex items-center justify-between">
+                          <Label htmlFor="responsiblePhone" className="text-xs font-semibold text-slate-700">Número del responsable (Opcional)</Label>
+                          <Button
+                            type="button"
+                            variant="ghost"
+                            size="icon"
+                            className={`h-6 w-6 rounded-full transition-all ${activeSpeechField === 'responsiblePhone' ? 'bg-red-500 text-white animate-pulse hover:bg-red-600' : 'text-slate-400 hover:text-indigo-600 hover:bg-slate-100'}`}
+                            onClick={() => dictateField('responsiblePhone', setResponsiblePhone)}
+                            title="Dictar teléfono del responsable"
+                          >
+                            <Mic className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                        <div className="flex gap-1.5">
+                          <Select value={phonePrefixResponsable} onValueChange={setPhonePrefixResponsable}>
+                            <SelectTrigger className="w-[100px] h-10 bg-white">
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="+57">🇨🇴 (+57)</SelectItem>
+                              <SelectItem value="+58">🇻🇪 (+58)</SelectItem>
+                            </SelectContent>
+                          </Select>
+                          <Input 
+                            name="responsiblePhone" 
+                            id="responsiblePhone" 
+                            value={responsiblePhone}
+                            onChange={e => setResponsiblePhone(e.target.value)}
+                            className="h-10 bg-white flex-1" 
+                            placeholder="Celular" 
+                          />
+                        </div>
                       </div>
                     </div>
 
-                  <div className="space-y-2 bg-slate-50 p-3 rounded-lg border border-slate-100">
-                    <Label className="text-xs font-bold uppercase tracking-wider">{t('patients.dialysis')}</Label>
-                    <Select name="dialysis" defaultValue={newPatientStatus === "Trasplantado" ? "No aplica" : "Activo"} disabled={newPatientStatus === "Trasplantado"}>
-                      <SelectTrigger className="bg-white h-9">
+                    <div className="space-y-1.5">
+                      <Label className="text-xs font-semibold text-slate-700">Parentesco del responsable (Opcional)</Label>
+                      <Select value={responsibleRelationship} onValueChange={setResponsibleRelationship}>
+                        <SelectTrigger className="h-10 bg-white">
+                          <SelectValue placeholder="Seleccione parentesco..." />
+                        </SelectTrigger>
+                        <SelectContent>
+                          <SelectItem value="Mismo paciente">Mismo paciente / Autocuidado</SelectItem>
+                          <SelectItem value="Padre/Madre">Padre / Madre</SelectItem>
+                          <SelectItem value="Hijo/a">Hijo / Hija</SelectItem>
+                          <SelectItem value="Cónyuge">Cónyuge / Pareja</SelectItem>
+                          <SelectItem value="Hermano/a">Hermano / Hermana</SelectItem>
+                          <SelectItem value="Otro">Otro</SelectItem>
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+
+                  {/* Dialysis Clinical Rule selector (kept for compatibility) */}
+                  <div className="space-y-2 bg-slate-100 p-4 rounded-lg border border-slate-200 mt-4">
+                    <Label className="text-xs font-bold uppercase tracking-wider">Tratamiento de Reemplazo Renal (Diálisis)</Label>
+                    <Select name="dialysis" value={dialysis} onValueChange={setDialysis} disabled={newPatientStatus === "Trasplantado"}>
+                      <SelectTrigger className="bg-white h-10 border-slate-300">
                         <SelectValue />
                       </SelectTrigger>
                       <SelectContent>
                         {newPatientStatus === "Trasplantado" ? (
-                          <SelectItem value="No aplica">{t('appointments.dialysis_na')}</SelectItem>
+                          <SelectItem value="No aplica">No aplica (Post-Trasplante)</SelectItem>
                         ) : (
                           <>
-                            <SelectItem value="Activo">{t('appointments.dialysis_active')}</SelectItem>
-                            <SelectItem value="Nefroprotección">{t('appointments.dialysis_nephroprotection')}</SelectItem>
+                            <SelectItem value="Activo">En Terapia de Diálisis Activa</SelectItem>
+                            <SelectItem value="Nefroprotección">Nefroprotección (Tratamiento Conservador)</SelectItem>
                           </>
                         )}
                       </SelectContent>
                     </Select>
                   </div>
                 </div>
+
                 <DialogFooter className="p-6 border-t bg-muted/20">
-                  <Button type="button" variant="outline" onClick={() => setQuickRegOpen(false)}>{t('common.cancel')}</Button>
+                  <Button type="button" variant="outline" onClick={() => setQuickRegOpen(false)}>Cancelar</Button>
                   <Button type="submit" disabled={isSubmitting}>
-                    {isSubmitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> {t('common.saving')}</> : t('patients.complete_reg')}
+                    {isSubmitting ? <><Loader2 className="mr-2 h-4 w-4 animate-spin" /> Guardando...</> : "Guardar Registro Completo"}
                   </Button>
                 </DialogFooter>
               </form>
@@ -599,10 +1685,12 @@ export function PatientsList() {
                     <TableCell className="text-xs text-muted-foreground whitespace-nowrap">
                       {patient.lastConsultDate || "—"}
                       {patient.lastConsultTime && <span className="block text-[10px] opacity-70">{patient.lastConsultTime}</span>}
+                      {patient.lastConsultDoctor && <span className="block text-[10px] font-semibold text-slate-700 bg-slate-100 rounded px-1 py-0.5 mt-0.5 w-max">Con: {patient.lastConsultDoctor}</span>}
                     </TableCell>
                     <TableCell className="text-xs font-medium text-indigo-700 whitespace-nowrap">
                       {patient.nextConsultDate || "—"}
                       {patient.nextConsultTime && <span className="block text-[10px] opacity-70">{patient.nextConsultTime}</span>}
+                      {patient.nextConsultDoctor && <span className="block text-[10px] font-semibold text-indigo-800 bg-indigo-50 rounded px-1 py-0.5 mt-0.5 w-max">Con: {patient.nextConsultDoctor}</span>}
                     </TableCell>
                     <TableCell>
                       <span className="font-mono bg-muted px-2 py-1 rounded text-xs">

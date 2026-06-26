@@ -577,8 +577,28 @@ export function Waitlist() {
       case 'dialysis': return <TableCell key={col.id} className="text-xs">{cand.dialysis || '---'}</TableCell>;
       case 'studyDate': return <TableCell key={col.id} className="text-xs">{cand.studyDate || '---'}</TableCell>;
       case 'dialysisStartDate': return <TableCell key={col.id} className="text-xs">{cand.dialysisStartDate || '---'}</TableCell>;
-      case 'lastConsultDate': return <TableCell key={col.id} className="text-xs">{cand.lastConsultDate || '---'}</TableCell>;
-      case 'nextConsultDate': return <TableCell key={col.id} className="text-xs">{cand.nextConsultDate || '---'}</TableCell>;
+      case 'lastConsultDate':
+        return (
+          <TableCell key={col.id} className="text-xs">
+            <div>{cand.lastConsultDate || '---'}</div>
+            {cand.lastConsultDoctor && (
+              <span className="block text-[9px] font-semibold text-slate-700 bg-slate-100 rounded px-1 py-0.5 mt-0.5 w-max">
+                {cand.lastConsultDoctor}
+              </span>
+            )}
+          </TableCell>
+        );
+      case 'nextConsultDate':
+        return (
+          <TableCell key={col.id} className="text-xs">
+            <div>{cand.nextConsultDate || '---'}</div>
+            {cand.nextConsultDoctor && (
+              <span className="block text-[9px] font-semibold text-indigo-800 bg-indigo-50 rounded px-1 py-0.5 mt-0.5 w-max">
+                {cand.nextConsultDoctor}
+              </span>
+            )}
+          </TableCell>
+        );
       case 'surgeryConsult': return <TableCell key={col.id} className="text-xs">{cand.surgeryConsult || '---'}</TableCell>;
       case 'serumLeftDate': return <TableCell key={col.id} className="text-xs text-primary font-medium">{cand.serumLeftDate || '---'}</TableCell>;
       case 'revisionDate': return <TableCell key={col.id} className="text-xs">{cand.revisionDate || '---'}</TableCell>;
@@ -1258,7 +1278,7 @@ export function Waitlist() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {sortedAndFilteredCandidates.filter(c => c.status === 'Inactivo' || c.status === 'Inactive').map((cand) => (
+                    {sortedAndFilteredCandidates.filter(c => c.status === 'Inactivo' || c.status === 'Inactive' || c.status === 'Inactivo de forma temporal').map((cand) => (
                       <TableRow key={cand.id}>
                         <TableCell>
                           <div className="font-medium">

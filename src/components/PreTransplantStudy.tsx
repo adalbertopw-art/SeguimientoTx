@@ -59,16 +59,37 @@ export const preTransplantTemplate = {
 
 const PreTxContext = React.createContext<any>(null);
 
+const getDefaultUnitForLabel = (label: string): string => {
+  const lower = label.toLowerCase();
+  if (lower.includes("hemoglobina") || lower.includes("hb")) return "g/dL";
+  if (lower.includes("hematocrito") || lower.includes("hto")) return "%";
+  if (lower.includes("leucocito")) return "10³/µL";
+  if (lower.includes("plaqueta")) return "10³/µL";
+  if (lower.includes("glicemia") || lower.includes("creatinina") || lower.includes("bun") || lower.includes("ácido úrico") || lower.includes("bili")) return "mg/dL";
+  if (lower.includes("ast") || lower.includes("alt") || lower.includes("falc") || lower.includes("ldh")) return "U/L";
+  if (lower.includes("hierro") || lower.includes("ferritina")) return "µg/dL";
+  if (lower.includes("sodio") || lower.includes("potasio") || lower.includes("calcio") || lower.includes("fósforo")) return "mEq/L";
+  if (lower.includes("pth")) return "pg/mL";
+  if (lower.includes("colesterol") || lower.includes("hdl") || lower.includes("ldl") || lower.includes("triglicéridos")) return "mg/dL";
+  if (lower.includes("pra") || lower.includes("clase i") || lower.includes("clase ii")) return "%";
+  if (lower.includes("tsh")) return "µIU/mL";
+  if (lower.includes("hba1c")) return "%";
+  return "";
+};
+
 const ResultDateRow = ({ path, label, extra }: { path: string[], label: string, extra?: React.ReactNode }) => {
   const { data, isEditing, updateNestedState } = React.useContext(PreTxContext);
   const valObj = path.reduce((obj: any, key: string) => obj && obj[key], data) || { result: "", date: "" };
   
   const hasPDFSupport = valObj.hasOwnProperty('pdfName');
+  const isLab = path[0] === 'labs';
+  const suggestedUnit = getDefaultUnitForLabel(label);
+  const currentUnit = valObj.unit !== undefined ? valObj.unit : (isLab ? suggestedUnit : "");
 
   return (
-    <div className="grid grid-cols-[1.2fr_1.8fr_1fr_auto] gap-2 items-center text-sm mb-2 border-b border-muted pb-2">
+    <div className="grid grid-cols-[1.2fr_0.9fr_0.6fr_1fr_auto] gap-2 items-center text-sm mb-2 border-b border-muted pb-2 hover:bg-slate-50/50 transition-colors px-1">
       <div className="flex flex-col">
-        <span className="font-medium">{label}</span>
+        <span className="font-medium text-slate-800">{label}</span>
         {hasPDFSupport && !isEditing && valObj.pdfName && (
           <div className="flex items-center gap-1 mt-0.5 text-[10px] text-indigo-600 font-medium cursor-pointer hover:underline" onClick={() => window.open('#', '_blank')}>
             <FileText className="h-3 w-3" />
@@ -76,31 +97,88 @@ const ResultDateRow = ({ path, label, extra }: { path: string[], label: string, 
           </div>
         )}
       </div>
-      {isEditing ? (
-        <div className="flex flex-col gap-1">
-          <Input 
-            className="h-8 text-xs" 
-            value={valObj.result || ""} 
-            onChange={(e) => updateNestedState([...path, 'result'], e.target.value)}
-            placeholder="Resultado..."
-          />
-          {hasPDFSupport && (
-            <div className="flex items-center gap-1">
+
+      {isLab ? (
+        <>
+          {/* Valor de Laboratorio */}
+          {isEditing ? (
+            <div className="flex flex-col gap-1">
               <Input 
-                className="h-7 text-[10px] py-1" 
-                placeholder="Nombre PDF..." 
-                value={valObj.pdfName || ""} 
-                onChange={(e) => updateNestedState([...path, 'pdfName'], e.target.value)}
+                className="h-8 text-xs font-semibold" 
+                value={valObj.result || ""} 
+                onChange={(e) => updateNestedState([...path, 'result'], e.target.value)}
+                placeholder="Valor..."
               />
-              <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => alert("Simulación: Adjuntar PDF al resultado")}>
-                <UploadCloud className="h-3 w-3" />
-              </Button>
+              {hasPDFSupport && (
+                <div className="flex items-center gap-1 font-normal">
+                  <Input 
+                    className="h-7 text-[10px] py-1" 
+                    placeholder="Nombre PDF..." 
+                    value={valObj.pdfName || ""} 
+                    onChange={(e) => updateNestedState([...path, 'pdfName'], e.target.value)}
+                  />
+                  <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => alert("Simulación: Adjuntar PDF al resultado")}>
+                    <UploadCloud className="h-3 w-3" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs font-semibold text-slate-900">{valObj.result || "—"}</span>
+          )}
+
+          {/* Unidad de Medida */}
+          {isEditing ? (
+            <Input 
+              className="h-8 text-xs font-medium text-slate-600 bg-slate-50 border-dashed" 
+              value={valObj.unit || ""} 
+              onChange={(e) => updateNestedState([...path, 'unit'], e.target.value)}
+              placeholder={suggestedUnit || "Unidad"}
+            />
+          ) : (
+            <div>
+              {currentUnit ? (
+                <span className="text-[11px] font-semibold text-emerald-750 bg-emerald-50/80 px-2 py-0.5 rounded-full border border-emerald-100/60 font-mono tracking-wide">
+                  {currentUnit}
+                </span>
+              ) : (
+                <span className="text-xs text-muted-foreground/30 font-light">-</span>
+              )}
             </div>
           )}
-        </div>
+        </>
       ) : (
-        <span className="text-xs">{valObj.result || "—"}</span>
+        /* Para no-laboratorios (como imágenes o estudios), fusionamos columnas */
+        <div className="col-span-2">
+          {isEditing ? (
+            <div className="flex flex-col gap-1">
+              <Input 
+                className="h-8 text-xs" 
+                value={valObj.result || ""} 
+                onChange={(e) => updateNestedState([...path, 'result'], e.target.value)}
+                placeholder="Hallazgo / Resultado..."
+              />
+              {hasPDFSupport && (
+                <div className="flex items-center gap-1">
+                  <Input 
+                    className="h-7 text-[10px] py-1" 
+                    placeholder="Nombre PDF..." 
+                    value={valObj.pdfName || ""} 
+                    onChange={(e) => updateNestedState([...path, 'pdfName'], e.target.value)}
+                  />
+                  <Button variant="outline" size="icon" className="h-7 w-7 shrink-0" onClick={() => alert("Simulación: Adjuntar PDF al resultado")}>
+                    <UploadCloud className="h-3 w-3" />
+                  </Button>
+                </div>
+              )}
+            </div>
+          ) : (
+            <span className="text-xs text-slate-700">{valObj.result || "—"}</span>
+          )}
+        </div>
       )}
+
+      {/* Fecha de Toma */}
       {isEditing ? (
         <Input 
           type="date" 
@@ -111,6 +189,8 @@ const ResultDateRow = ({ path, label, extra }: { path: string[], label: string, 
       ) : (
         <span className="text-xs text-muted-foreground">{valObj.date || "—"}</span>
       )}
+
+      {/* Extra Column */}
       {extra && (
          <div className="w-24">
            {extra}
@@ -958,6 +1038,15 @@ export function PreTransplantStudy({ patientId, patientName, initialData, onSave
           <AccordionContent>
             <div className="space-y-6 pt-2 pb-4">
               
+              {/* Encabezado de Columnas */}
+              <div className="hidden md:grid grid-cols-[1.2fr_0.9fr_0.6fr_1fr_auto] gap-2 items-center text-[11px] font-bold text-slate-500 uppercase tracking-widest bg-slate-50/80 py-2.5 px-3 rounded-lg border border-slate-200/80 shadow-sm mb-4">
+                <div className="text-slate-600 font-extrabold">Examen / Estudio clínico</div>
+                <div className="text-slate-600 font-extrabold">Resultado / Valor</div>
+                <div className="text-emerald-700 font-extrabold">U. Medida</div>
+                <div className="text-slate-600 font-extrabold">Fecha de Toma</div>
+                <div></div>
+              </div>
+
               <div>
                 <h4 className="font-bold text-sm bg-muted p-1 mb-2">Hematología y Coagulación</h4>
                 <ResultDateRow path={['labs','hematology','hemoclasificacion']} label="Hemoclasificación" />
@@ -1096,6 +1185,15 @@ export function PreTransplantStudy({ patientId, patientName, initialData, onSave
           <AccordionTrigger className="font-semibold text-primary">4. Pruebas Diagnósticas e Imágenes</AccordionTrigger>
           <AccordionContent>
              <div className="space-y-6 pt-2 pb-4">
+               
+               {/* Encabezado de Columnas */}
+               <div className="hidden md:grid grid-cols-[1.2fr_0.9fr_0.6fr_1fr_auto] gap-2 items-center text-[11px] font-bold text-slate-500 uppercase tracking-widest bg-slate-50/80 py-2.5 px-3 rounded-lg border border-slate-200/80 shadow-sm mb-4">
+                 <div className="text-slate-600 font-extrabold">Estudio / Imagen diagnóstica</div>
+                 <div className="text-slate-600 font-extrabold col-span-2">Resultado / Hallazgo</div>
+                 <div className="text-slate-600 font-extrabold">Fecha de Toma</div>
+                 <div></div>
+               </div>
+
                <div>
                   <h4 className="font-bold text-sm bg-muted p-1 mb-2">Cardiovasculares</h4>
                   <ResultDateRow path={['images','cardio','ekg']} label="Electrocardiograma" />

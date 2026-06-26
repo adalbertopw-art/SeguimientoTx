@@ -27,11 +27,14 @@ service cloud.firestore {
       return data.keys().hasAll(requiredFields)
         && data.uid == request.auth.uid
         && data.email is string
-        && data.role in ['NEPHROLOGIST', 'NURSE_PRE', 'NURSE_POST', 'NURSE_AUX', 'ADMIN'];
+        && data.role in ['NEPHROLOGIST', 'NURSE_PRE', 'NURSE_POST', 'NURSE_AUX', 'ADMIN', 'SUPER_ADMIN'];
     }
 
     function isAdmin() {
-      return isSignedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN';
+      return isSignedIn() && (
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'ADMIN' ||
+        get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'SUPER_ADMIN'
+      );
     }
 
     match /users/{userId} {
@@ -89,6 +92,17 @@ service cloud.firestore {
     match /pre_authorized_users/{email} {
       allow read: if isSignedIn();
       allow write: if isAdmin();
+    }
+
+    // System Settings, Doctors, and Medicos
+    match /settings/{settingsId} {
+      allow read, write: if isVerified();
+    }
+    match /doctors/{doctorId} {
+      allow read, write: if isVerified();
+    }
+    match /medicos/{medicoId} {
+      allow read, write: if isVerified();
     }
   }
 }

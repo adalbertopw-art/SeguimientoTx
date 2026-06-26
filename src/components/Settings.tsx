@@ -8,16 +8,18 @@ import { Save, Plus, Trash2, UserPlus, Mail, Edit, Check, X, FileSpreadsheet, Lo
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "@/components/ui/table";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Switch } from "@/components/ui/switch";
-import { getSpreadsheetId, setSpreadsheetId } from "@/services/sheets";
+import { getSpreadsheetId, setSpreadsheetId, exportPatientsToSpreadsheet } from "@/services/sheets";
+import { initAuth, googleSignIn, getAccessToken } from "@/services/auth";
 import { db } from "@/lib/firebase";
-import { collection, getDocs, doc, updateDoc, deleteDoc, query, orderBy, writeBatch } from "firebase/firestore";
+import { collection, getDocs, doc, updateDoc, deleteDoc, query, orderBy, writeBatch, setDoc } from "firebase/firestore";
 import { useAuth } from "@/contexts/AuthContext";
+import { Cloud, Database, RefreshCw, AlertCircle } from "lucide-react";
 
 import { Badge } from "@/components/ui/badge";
 
 export function Settings() {
   const { role: currentUserRole } = useAuth();
-  const isAdminUser = currentUserRole === "ADMIN";
+  const isAdminUser = currentUserRole === "ADMIN" || currentUserRole === "SUPER_ADMIN";
 
   const [sheetId, setSheetIdState] = useState(getSpreadsheetId());
   const [saveSuccess, setSaveSuccess] = useState(false);
@@ -26,6 +28,63 @@ export function Settings() {
     setSpreadsheetId(sheetId);
     setSaveSuccess(true);
     setTimeout(() => setSaveSuccess(false), 3000);
+  };
+
+  const [needsAuth, setNeedsAuth] = useState(false);
+  const [isBackingUp, setIsBackingUp] = useState(false);
+  const [backupSuccess, setBackupSuccess] = useState(false);
+  const [backupError, setBackupError] = useState<string | null>(null);
+  const [backupCount, setBackupCount] = useState<number>(0);
+
+  useEffect(() => {
+    const unsubscribe = initAuth(
+      () => setNeedsAuth(false),
+      () => setNeedsAuth(true)
+    );
+    return () => {
+      if (typeof unsubscribe === "function") unsubscribe();
+    };
+  }, []);
+
+  const handlePatientsBackup = async () => {
+    setIsBackingUp(true);
+    setBackupError(null);
+    setBackupSuccess(false);
+
+    try {
+      let currentToken = await getAccessToken();
+      if (!currentToken || needsAuth) {
+        const result = await googleSignIn();
+        if (!result) {
+          setIsBackingUp(false);
+          return;
+        }
+        setNeedsAuth(false);
+      }
+
+      // Load all patients from Firestore safely
+      const querySnapshot = await getDocs(collection(db, "patients"));
+      const patientsListInstance = querySnapshot.docs.map(docSnap => ({
+        id: docSnap.id,
+        ...docSnap.data()
+      }));
+
+      if (patientsListInstance.length === 0) {
+        throw new Error("No hay pacientes registrados en el sistema para respaldar.");
+      }
+
+      await exportPatientsToSpreadsheet(sheetId, patientsListInstance);
+      setBackupCount(patientsListInstance.length);
+      setBackupSuccess(true);
+    } catch (error: any) {
+      console.error("Backup error:", error);
+      if (error.message?.includes("401") || error.message?.includes("token")) {
+        setNeedsAuth(true);
+      }
+      setBackupError(error.message || String(error));
+    } finally {
+      setIsBackingUp(false);
+    }
   };
   const formatRole = (role: string) => {
     switch (role) {
@@ -61,6 +120,8 @@ export function Settings() {
   // Modals / forms state
   const [newEmail, setNewEmail] = useState("");
   const [newDoc, setNewDoc] = useState("");
+  const [editingDoc, setEditingDoc] = useState<string | null>(null);
+  const [editDocName, setEditDocName] = useState("");
   
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
   const [editForm, setEditForm] = useState({ displayName: "", email: "", role: "NURSE_PRE" });
@@ -175,6 +236,45 @@ export function Settings() {
       nephrologists: config.nephrologists.filter((d: string) => d !== docName)
     });
   };
+
+  const startEditDoc = (docName: string) => {
+    setEditingDoc(docName);
+    setEditDocName(docName);
+  };
+
+  const cancelEditDoc = () => {
+    setEditingDoc(null);
+    setEditDocName("");
+  };
+
+  const saveEditDoc = () => {
+    if (!editDocName || !editDocName.trim() || !editingDoc) return;
+    const trimmedNewName = editDocName.trim();
+    if (trimmedNewName === editingDoc) {
+      cancelEditDoc();
+      return;
+    }
+    
+    if (config.nephrologists.includes(trimmedNewName)) {
+      alert("Este nefrólogo ya existe.");
+      return;
+    }
+
+    const updatedNephrologists = config.nephrologists.map((d: string) => d === editingDoc ? trimmedNewName : d);
+    const updatedSchedules = { ...(config.doctorSchedules || {}) };
+    if (updatedSchedules[editingDoc]) {
+      updatedSchedules[trimmedNewName] = updatedSchedules[editingDoc];
+      delete updatedSchedules[editingDoc];
+    }
+
+    saveConfig({
+      ...config,
+      nephrologists: updatedNephrologists,
+      doctorSchedules: updatedSchedules
+    });
+
+    cancelEditDoc();
+  };
   
   const removeFirestoreUser = async (id: string) => {
     if (!window.confirm("¿Estás seguro de que deseas eliminar el acceso de este usuario?")) return;
@@ -192,24 +292,18 @@ export function Settings() {
     try {
       const emailLower = newPreAuth.email.toLowerCase();
       const docRef = doc(db, "pre_authorized_users", emailLower);
-      await updateDoc(docRef, {
+      await setDoc(docRef, {
         email: emailLower,
         role: newPreAuth.role,
         createdAt: new Date().toISOString()
-      }).catch(async (err) => {
-        // If doc doesn't exist, set it
-        const { setDoc } = await import("firebase/firestore");
-        await setDoc(docRef, {
-          email: emailLower,
-          role: newPreAuth.role,
-          createdAt: new Date().toISOString()
-        });
-      });
+      }, { merge: true });
       
+      alert(`¡Correo ${emailLower} pre-autorizado con éxito con rol "${formatRole(newPreAuth.role)}"!`);
       fetchPreAuthorizedUsers();
       setNewPreAuth({ email: "", role: "NURSE_PRE" });
-    } catch (error) {
+    } catch (error: any) {
       console.error("Error adding pre-authorization:", error);
+      alert("Error al guardar la pre-autorización: " + (error.message || String(error)));
     }
   };
 
@@ -217,9 +311,11 @@ export function Settings() {
     if (!window.confirm("¿Eliminar autorización para " + email + "?")) return;
     try {
       await deleteDoc(doc(db, "pre_authorized_users", email.toLowerCase()));
-      setPreAuthorizedUsers(prev => prev.filter(u => u.id !== email));
-    } catch (error) {
+      setPreAuthorizedUsers(prev => prev.filter(u => u.email !== email));
+      alert(`¡Autorización para ${email} eliminada correctamente!`);
+    } catch (error: any) {
       console.error("Error removing pre-authorization:", error);
+      alert("Error al eliminar la pre-autorización: " + (error.message || String(error)));
     }
   };
 
@@ -355,7 +451,75 @@ export function Settings() {
                   <p className="text-xs text-emerald-600 font-semibold animate-pulse">✓ ¡ID de Google Sheet guardado exitosamente!</p>
                 )}
               </div>
-              
+
+              <div className="border-t pt-6 space-y-4">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 bg-slate-50 p-4 rounded-lg border">
+                  <div>
+                    <h3 className="text-sm font-semibold text-slate-900 flex items-center gap-2">
+                      <Cloud className="h-4.5 w-4.5 text-emerald-600 animate-pulse" />
+                      Respaldo Activo de Pacientes
+                    </h3>
+                    <p className="text-xs text-muted-foreground mt-0.5 max-w-xl leading-relaxed">
+                      Escribe o actualiza los registros completos de los pacientes en la pestaña <code className="bg-emerald-50 border border-emerald-100 text-emerald-800 px-1.5 py-0.5 rounded font-mono font-bold text-[10px]">'Respaldo Pacientes'</code> de tu documento de Sheets.
+                    </p>
+                  </div>
+                  <div className="shrink-0">
+                    {needsAuth ? (
+                      <Badge variant="outline" className="border-amber-300 bg-amber-50 text-amber-800 flex items-center gap-1.5 px-3 py-1 text-xs">
+                        <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        Requiere Conectar Google
+                      </Badge>
+                    ) : (
+                      <Badge variant="outline" className="border-emerald-300 bg-emerald-50 text-emerald-800 flex items-center gap-1.5 px-3 py-1 text-xs">
+                        <span className="h-1.5 w-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                        OAuth Conectado
+                      </Badge>
+                    )}
+                  </div>
+                </div>
+
+                <div className="flex items-center gap-3">
+                  <Button 
+                    onClick={handlePatientsBackup} 
+                    disabled={isBackingUp || !sheetId}
+                    variant="outline" 
+                    className="border-emerald-600/30 text-emerald-700 hover:bg-emerald-50 hover:text-emerald-800 h-9 text-xs font-semibold"
+                  >
+                    {isBackingUp ? (
+                      <>
+                        <RefreshCw className="h-4 w-4 mr-2 animate-spin" /> Creando respaldo de pacientes...
+                      </>
+                    ) : (
+                      <>
+                        <Database className="h-4 w-4 mr-2 text-emerald-600" /> Generar copia de respaldo en Google Sheets
+                      </>
+                    )}
+                  </Button>
+                </div>
+
+                {backupSuccess && (
+                  <div className="p-3.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-xs flex items-start gap-2.5 max-w-3xl">
+                    <Check className="h-4 w-4 text-emerald-600 mt-0.5 shrink-0 bg-white rounded-full border p-0.5" />
+                    <div>
+                      <p className="font-bold text-emerald-950">¡Respaldo de pacientes completado exitosamente!</p>
+                      <p className="mt-1 leading-relaxed text-emerald-850">
+                        Se han guardado <strong className="font-bold text-emerald-950">{backupCount}</strong> expedientes de pacientes en la pestaña <code className="bg-emerald-100/50 px-1 py-0.5 rounded font-mono font-bold text-[10px]">'Respaldo Pacientes'</code>. El respaldo preserva identificadores clínicos, HLA, tipo de sangre, fase actual, EPS, regional y toda la información operativa del portal.
+                      </p>
+                    </div>
+                  </div>
+                )}
+
+                {backupError && (
+                  <div className="p-3.5 bg-red-50 border border-red-200 rounded-lg text-red-800 text-xs flex items-start gap-2.5 max-w-3xl">
+                    <AlertCircle className="h-4.5 w-4.5 text-red-650 mt-0.5 shrink-0" />
+                    <div>
+                      <p className="font-bold text-red-950">Error al realizar el respaldo</p>
+                      <p className="mt-1 leading-relaxed text-red-800">{backupError}</p>
+                    </div>
+                  </div>
+                )}
+              </div>
+
               <div className="rounded-lg bg-amber-50 border border-amber-200 p-4 text-xs text-amber-800 space-y-2.5">
                 <p className="font-bold text-amber-950 flex items-center gap-1.5">
                   ⚠️ Nota de compatibilidad sobre archivos de Excel (.xlsx):
@@ -475,13 +639,40 @@ export function Settings() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {config.nephrologists.map((doc: string) => (
-                      <TableRow key={doc}>
-                        <TableCell className="font-medium">{doc}</TableCell>
+                    {config.nephrologists.map((docName: string) => (
+                      <TableRow key={docName}>
+                        <TableCell className="font-medium">
+                          {editingDoc === docName ? (
+                            <div className="flex items-center space-x-2 max-w-sm">
+                              <Input
+                                value={editDocName}
+                                onChange={e => setEditDocName(e.target.value)}
+                                className="h-8"
+                              />
+                              <Button variant="outline" size="sm" onClick={saveEditDoc} className="h-8 px-2 text-green-600 hover:text-green-700">
+                                <Check className="h-4 w-4" />
+                              </Button>
+                              <Button variant="outline" size="sm" onClick={cancelEditDoc} className="h-8 px-2 text-slate-500 hover:text-slate-600">
+                                <X className="h-4 w-4" />
+                              </Button>
+                            </div>
+                          ) : (
+                            <span>{docName}</span>
+                          )}
+                        </TableCell>
                         <TableCell className="text-right">
-                          <Button variant="ghost" size="sm" onClick={() => removeDoc(doc)}>
-                            <Trash2 className="h-4 w-4 text-destructive" />
-                          </Button>
+                          <div className="flex justify-end space-x-1">
+                            {editingDoc !== docName && (
+                              <>
+                                <Button variant="ghost" size="sm" onClick={() => startEditDoc(docName)}>
+                                  <Edit className="h-4 w-4 text-slate-500 hover:text-slate-700" />
+                                </Button>
+                                <Button variant="ghost" size="sm" onClick={() => removeDoc(docName)}>
+                                  <Trash2 className="h-4 w-4 text-destructive" />
+                                </Button>
+                              </>
+                            )}
+                          </div>
                         </TableCell>
                       </TableRow>
                     ))}

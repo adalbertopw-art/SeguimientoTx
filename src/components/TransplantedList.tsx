@@ -216,19 +216,35 @@ export function TransplantedList() {
           </TableCell>
         );
       case "lastConsultDate":
-        return <TableCell key={col.id} className="text-xs font-mono">{p.lastConsultDate || "---"}</TableCell>;
+        return (
+          <TableCell key={col.id} className="text-xs font-mono">
+            <div>{p.lastConsultDate || "---"}</div>
+            {p.lastConsultDoctor && (
+              <span className="block text-[9px] font-semibold text-slate-700 bg-slate-100 rounded px-1 py-0.5 mt-0.5 w-max">
+                {p.lastConsultDoctor}
+              </span>
+            )}
+          </TableCell>
+        );
       case "nextConsultDate":
         return (
           <TableCell key={col.id} className="text-xs">
             {p.nextConsultDate ? (
-              <Link
-                to={`/appointments?editAptId=${p.nextConsultId || ""}`}
-                className="flex items-center gap-1.5 font-mono text-emerald-700 hover:underline"
-                title="Modificar cita"
-              >
-                <CalendarDays className="h-3 w-3 text-emerald-600" />
-                <span className="font-semibold">{new Date(p.nextConsultDate).toLocaleDateString()}</span>
-              </Link>
+              <div className="space-y-0.5">
+                <Link
+                  to={`/appointments?editAptId=${p.nextConsultId || ""}`}
+                  className="flex items-center gap-1.5 font-mono text-emerald-700 hover:underline"
+                  title="Modificar cita"
+                >
+                  <CalendarDays className="h-3 w-3 text-emerald-600" />
+                  <span className="font-semibold">{new Date(p.nextConsultDate).toLocaleDateString()}</span>
+                </Link>
+                {p.nextConsultDoctor && (
+                  <span className="block text-[9px] font-semibold text-indigo-800 bg-indigo-50 rounded px-1 py-0.5 w-max">
+                    {p.nextConsultDoctor}
+                  </span>
+                )}
+              </div>
             ) : (
               <Link
                 to={`/appointments?action=schedule&patientId=${p.id}`}

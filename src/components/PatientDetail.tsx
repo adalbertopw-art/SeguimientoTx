@@ -413,11 +413,15 @@ export function PatientDetail() {
               className={cn(
                 "text-[10px] h-7 px-3 whitespace-nowrap font-bold uppercase tracking-wider shadow-sm",
                 patient.transplantStatus?.includes("POST_TRANSPLANT") ? "bg-emerald-600 hover:bg-emerald-700" : 
-                patient.transplantStatus?.includes("WAITLIST") ? "bg-blue-600 hover:bg-blue-700 text-white" : "bg-amber-500 hover:bg-amber-600 text-white"
+                (patient.transplantStatus === "ACTIVE_WAITLIST" || patient.transplantStatus === "WAITLIST_ACTIVE") ? "bg-blue-600 hover:bg-blue-700 text-white" : 
+                (patient.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || patient.transplantStatus === "INACTIVE_WAITLIST" || patient.transplantStatus === "WAITLIST_INACTIVE") ? "bg-slate-500 hover:bg-slate-600 text-white" :
+                "bg-amber-500 hover:bg-amber-600 text-white"
               )}
             >
               {patient.transplantStatus?.includes("POST_TRANSPLANT") ? "TRASPLANTADO" : 
-               patient.transplantStatus?.includes("WAITLIST") ? "EN LISTA ACTIVO" : "EN EVALUACIÓN"}
+               (patient.transplantStatus === "ACTIVE_WAITLIST" || patient.transplantStatus === "WAITLIST_ACTIVE") ? "EN LISTA ACTIVO" :
+               (patient.transplantStatus === "TEMPORARILY_INACTIVE_WAITLIST" || patient.transplantStatus === "INACTIVE_WAITLIST" || patient.transplantStatus === "WAITLIST_INACTIVE") ? "EN LISTA INACTIVO" :
+               "EN EVALUACIÓN"}
             </Badge>
           </div>
         </div>
@@ -513,11 +517,13 @@ export function PatientDetail() {
                     <div className="font-medium text-xs text-muted-foreground">
                       {patient.lastConsultDate || "---"}
                       {patient.lastConsultTime && <span className="ml-1 opacity-70">({patient.lastConsultTime})</span>}
+                      {patient.lastConsultDoctor && <span className="block text-[10px] font-semibold text-slate-800 bg-slate-100 rounded px-1 py-0.5 mt-0.5 w-max">Con: {patient.lastConsultDoctor}</span>}
                     </div>
                     <div className="text-muted-foreground">Próxima Consulta</div>
                     <div className="font-medium text-indigo-700">
                       {patient.nextConsultDate || "---"}
                       {patient.nextConsultTime && <span className="ml-1 text-[10px] font-normal opacity-80">({patient.nextConsultTime})</span>}
+                      {patient.nextConsultDoctor && <span className="block text-[10px] font-semibold text-indigo-800 bg-indigo-50 rounded px-1 py-0.5 mt-0.5 w-max">Con: {patient.nextConsultDoctor}</span>}
                     </div>
                     <div className="text-muted-foreground">{t('patients.active_followup')}</div>
                     <div className="font-medium">{patient.activeFollowupStatus ? t('common.yes') : t('common.no')}</div>
